@@ -422,7 +422,8 @@ html{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset
       <div class="card form">
         <h3>बैकअप और रिकवरी</h3>
         <p class="hint" style="margin:0">बैकअप JSON फाइल फोन में डाउनलोड होगी। उसे Drive या किसी सुरक्षित जगह रखें। रिकवरी करने पर मौजूदा डेटा बदल जाएगा।</p>
-        <div class="btns"><button class="btn" data-act="backup-dl">पूरा बैकअप डाउनलोड</button><button class="btn ghost" data-act="backup-copy">कॉपी करें</button></div>
+        <div class="btns"><button class="btn" data-act="full-bk" data-share="1">पूरा बैकअप भेजें (फोटो के साथ)</button><button class="btn ghost" data-act="full-bk" data-share="0">पूरा बैकअप फोन में सेव</button></div>
+        <div class="btns"><button class="btn ghost" data-act="backup-dl">सिर्फ़ हिसाब का बैकअप</button><button class="btn ghost" data-act="backup-copy">कॉपी करें</button></div>
         <div class="fld"><label class="lbl" for="restoreFile">बैकअप फाइल चुनें</label><input type="file" id="restoreFile" accept=".json,application/json"></div>
         <div class="fld"><label class="lbl" for="restoreText">या बैकअप का टेक्स्ट यहाँ चिपकाएँ</label><textarea id="restoreText" placeholder="{ &quot;workers&quot;: [...] }"></textarea></div>
         <div class="err" id="restoreErr" hidden></div>
@@ -532,7 +533,43 @@ function norm(d){
 }
 function load(){try{const s=localStorage.getItem(KEY);if(s){const d=JSON.parse(s);if(d&&Array.isArray(d.workers))return norm(d)}}catch(e){}return null}
 var storeWarn=false;
-function persist(){try{localStorage.setItem(KEY,JSON.stringify(db));storeWarn=false}catch(e){if(!storeWarn){storeWarn=true;toast('चेतावनी: फोन में जगह नहीं मिली, डेटा सेव नहीं हो पा रहा! अभी बैकअप डाउनलोड करें')}}}
+/* आधार फोटो: बड़ी जगह (IndexedDB); localStorage में सिर्फ़ निशान रहता है */
+const IMGF=['aadFront','aadBack','aadhaarPhoto','aadhaarBack'],IMGA=['workers','osw','bio'];
+const IMGSAVED={},IMGPEND={},IMGNEED=new Set();let imgT=null,IDBP=null;
+const imgKey=(a,id,f)=>a+':'+id+':'+f;
+function idb(){return IDBP||(IDBP=new Promise((res,rej)=>{try{const q=indexedDB.open('maaGangaImg',1);q.onupgradeneeded=()=>q.result.createObjectStore('img');q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)}catch(e){rej(e)}}))}
+const idbPut=(k,v)=>idb().then(d=>new Promise((res,rej)=>{const t=d.transaction('img','readwrite');t.objectStore('img').put(v,k);t.oncomplete=()=>res();t.onerror=()=>rej(t.error)}));
+const idbDel=k=>idb().then(d=>new Promise((res,rej)=>{const t=d.transaction('img','readwrite');t.objectStore('img').delete(k);t.oncomplete=()=>res();t.onerror=()=>rej(t.error)}));
+const idbAll=()=>idb().then(d=>new Promise((res,rej)=>{const o={},c=d.transaction('img').objectStore('img').openCursor();c.onsuccess=e=>{const cur=e.target.result;if(cur){o[cur.key]=cur.value;cur.continue()}else res(o)};c.onerror=()=>rej(c.error)}));
+function imgQueue(k,v){
+  if(IMGPEND[k]===v)return;IMGPEND[k]=v;
+  idbPut(k,v).then(()=>{IMGSAVED[k]=v;if(IMGPEND[k]===v)delete IMGPEND[k];clearTimeout(imgT);imgT=setTimeout(()=>persist(),400)}).catch(()=>{});
+}
+function imgPrep(){
+  const rs=[];
+  IMGA.forEach(a=>(db[a]||[]).forEach(r=>IMGF.forEach(f=>{
+    const v=r[f],k=imgKey(a,r.id,f);
+    if(typeof v==='string'&&v.length>300){if(IMGSAVED[k]===v){rs.push([r,f,v]);r[f]='@idb'}else imgQueue(k,v)}
+    else if(!v&&IMGNEED.has(k)){rs.push([r,f,v]);r[f]='@idb'}
+  })));
+  return rs;
+}
+function dbJson(){const rs=imgPrep();try{return JSON.stringify(db)}finally{rs.forEach(x=>{x[0][x[1]]=x[2]})}}
+function imgGC(){
+  if(IMGNEED.size)return;
+  const live=new Set();IMGA.forEach(a=>(db[a]||[]).forEach(r=>IMGF.forEach(f=>{if(typeof r[f]==='string'&&r[f].length>300)live.add(imgKey(a,r.id,f))})));
+  Object.keys(IMGSAVED).forEach(k=>{if(!live.has(k)){delete IMGSAVED[k];idbDel(k).catch(()=>{})}});
+}
+function imgBoot(){
+  IMGA.forEach(a=>(db[a]||[]).forEach(r=>IMGF.forEach(f=>{if(r[f]==='@idb'){r[f]='';IMGNEED.add(imgKey(a,r.id,f))}})));
+  if(!IMGNEED.size)return;
+  idbAll().then(o=>{
+    IMGNEED.forEach(k=>{const p=k.split(':'),r=(db[p[0]]||[]).find(x=>x.id===p[1]);if(r&&!r[p[2]]&&o[k]){r[p[2]]=o[k];IMGSAVED[k]=o[k]}});
+    IMGNEED.clear();renderView();
+  }).catch(()=>{toast('आधार फोटो अभी खुल नहीं सकीं। ऐप दोबारा खोलकर देखिए')});
+}
+const slim=o=>o?JSON.stringify(o,(k,v)=>IMGF.indexOf(k)>=0?'':v).length:0;
+function persist(){try{localStorage.setItem(KEY,dbJson());storeWarn=false}catch(e){if(!storeWarn){storeWarn=true;toast('चेतावनी: फोन में जगह नहीं मिली, डेटा सेव नहीं हो पा रहा! अभी बैकअप डाउनलोड करें')}}imgGC()}
 
 /* calculations (same rules as the original app) */
 const worker=id=>db.workers.find(w=>w.id===id)||(db.osw&&db.osw.find(w=>w.id===id));
@@ -618,7 +655,8 @@ function showText(title,text){
 async function copyText(t){try{await navigator.clipboard.writeText(t);return true}catch(e){return false}}
 function download(blob,name){const a=document.createElement('a'),u=URL.createObjectURL(blob);a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1500)}
 
-function save(){persist();renderView();renderHeader()}
+let cbDirty=true;
+function save(){cbDirty=true;persist();renderView();renderHeader()}
 
 /* navigation */
 const TITLES={notes:'नोट बुक',bio:'बायोडाटा फोल्डर',biod:'बायोडाटा',home:null,attendance:'हाजिरी',workers:'मजदूर',ledger:'हिसाब',more:'और',production:'उत्पादन',expenses:'अन्य खर्च',reports:'रिपोर्ट',settings:'सेटिंग / बैकअप',outside:'बाहरी (नकद) लेबर',slip:'पर्ची / हिसाब',card:'रिपोर्ट कार्ड',khata:'मेरा निजी खाता',ostate:'बाहर की लेबर',osw:'वर्कर का हिसाब',lent:'दी हुई लेबर'};
@@ -857,7 +895,7 @@ async function qrFillBtn(p){
   }
   if(m)m.textContent='QR नहीं मिला। पहले आधार की फोटो डालिए (QR वाली तरफ़ साफ़ हो)।';
 }
-function storeUsed(){try{return JSON.stringify(db).length}catch(e){return 0}}
+function storeUsed(){try{return dbJson().length}catch(e){return 0}}
 const aadBlock=(w,p)=>{
   const k1=p==='x'?'x-aadph':p==='b'?'b-aadf':'f-aadf',k2=p==='x'?'x-aadb':p==='b'?'b-aadb':'f-aadb',s1=p==='x'?(w&&w.aadhaarPhoto):(w&&w.aadFront),s2=p==='x'?(w&&w.aadhaarBack):(w&&w.aadBack);
   const im=(id,src)=>`<img id="${id}-prev" alt="" ${src?`src="${src}"`:'hidden'} style="width:100%;border-radius:10px;border:1px solid var(--line);margin-top:6px">`;
@@ -865,6 +903,7 @@ const aadBlock=(w,p)=>{
     <label class="lbl" for="${k1}" style="margin-top:6px">आगे की तरफ़</label><input id="${k1}" type="file" accept="image/*">${im(k1,s1)}
     <label class="lbl" for="${k2}" style="margin-top:10px">पीछे की तरफ़</label><input id="${k2}" type="file" accept="image/*">${im(k2,s2)}
     <button type="button" class="btn ghost sm" style="margin-top:10px" data-act="qr-fill" data-p="${p}">📷 आधार के QR से नाम-पता भरें</button>
+    <label class="chk" style="margin-top:10px"><input type="checkbox" id="aad-gal" checked> नई फोटो फोन की गैलरी (Download) में नाम से भी सेव करें</label>
     <div class="hint" id="qr-msg">फोटो चुनते ही अगर कार्ड का QR साफ़ दिखा तो नाम, पिता का नाम, पता अपने-आप भर जाएगा।</div></div>`;
 };
 
@@ -912,7 +951,7 @@ function renderBiod(){
   ${rows.map(x=>`<div class="kv"><span>${x[0]}</span><b style="text-align:right;overflow-wrap:anywhere;font-size:15px;font-family:var(--font-body)">${esc(x[1])}</b></div>`).join('')}
   ${imgs}
   ${p.length===10?`<div class="btns" style="margin-top:10px"><a class="btn sm" href="tel:${p}" style="text-decoration:none">📞 कॉल करें</a><a class="btn sm" href="${waLink(b.phone)}" target="_blank" rel="noopener" style="text-decoration:none">💬 WhatsApp</a></div>`:''}
-  <div class="btns" style="margin-top:8px"><button class="btn ghost sm" data-act="edit-bio" data-id="${b.id}">जानकारी बदलें</button>${(b.aadhaar||w.aadFront||w.aadBack)?`<button class="btn ghost sm" data-act="bio-aad">${ui.showAad?'आधार छुपाएँ':'आधार दिखाएँ'}</button>`:''}<button class="btn ghost sm" data-act="bio-sheet" data-mode="pdf" data-bid="${b.id}">बायोडाटा PDF</button><button class="btn ghost sm" data-act="bio-sheet" data-mode="share" data-bid="${b.id}">WhatsApp पर भेजें</button></div></div>
+  <div class="btns" style="margin-top:8px"><button class="btn ghost sm" data-act="edit-bio" data-id="${b.id}">जानकारी बदलें</button>${(b.aadhaar||w.aadFront||w.aadBack)?`<button class="btn ghost sm" data-act="bio-aad">${ui.showAad?'आधार छुपाएँ':'आधार दिखाएँ'}</button>`:''}${(w.aadFront||w.aadBack)?`<button class="btn ghost sm" data-act="aad-gal" data-k="b" data-id="${b.id}">💾 आधार गैलरी में सेव</button>`:''}<button class="btn ghost sm" data-act="bio-sheet" data-mode="pdf" data-bid="${b.id}">बायोडाटा PDF</button><button class="btn ghost sm" data-act="bio-sheet" data-mode="share" data-bid="${b.id}">WhatsApp पर भेजें</button></div></div>
   <div class="card"><h3>स्थिति बदलें</h3><div class="chiprow">${Object.keys(BIO_ST).map(k=>`<button class="pick${b.status===k?' on':''}" data-act="bio-st" data-id="${b.id}" data-s="${k}">${BIO_ST[k]}</button>`).join('')}</div></div>
   ${rc}
   <div class="btns"><button class="btn ghost bad" data-act="bio-del" data-id="${b.id}">🗑 यह बायोडाटा हटाएँ</button></div>`;
@@ -954,9 +993,9 @@ function saveBio(id){
   if(!link&&phClean(ph).length===10){const m=db.workers.find(w=>phClean(w.phone)===phClean(ph));const x=!m&&(db.osw||[]).find(w=>phClean(w.phone)===phClean(ph));link=m?'w:'+m.id:x?'x:'+x.id:''}
   const o={id:id||uid(),name,phone:ph,phone2:$('b-phone2').value.trim(),email:$('b-email').value.trim(),gender:$('b-gender').value,status:st,father:$('b-father').value.trim(),dob:$('b-dob').value,address:$('b-addr').value.trim(),aadhaar:aad,emerName:$('b-emn').value.trim(),emerPhone:$('b-emp').value.trim(),start:$('b-start').value,left:$('b-left').value,note:$('b-note').value.trim(),link,photo:sheetCtx.photo||'',aadFront:sheetCtx.af||'',aadBack:sheetCtx.ab||''};
   if(st==='left'&&!o.left)o.left=today();if(st!=='left')o.left='';
-  if(storeUsed()-(old?JSON.stringify(old).length:0)+JSON.stringify(o).length>4900000)return ferr('फोन की जगह भरने वाली है। पहले बैकअप लीजिए, फिर कुछ आधार फोटो हटाइए।');
+  if(storeUsed()-slim(old)+slim(o)>4900000)return ferr('फोन की जगह भरने वाली है। पहले बैकअप लीजिए, फिर कुछ आधार फोटो हटाइए।');
   const i=db.bio.findIndex(x=>x.id===o.id);if(i>=0)db.bio[i]=o;else db.bio.push(o);
-  closeSheet();toast('बायोडाटा सेव हो गया');save();
+  galFlush(o.name);closeSheet();toast('बायोडाटा सेव हो गया');save();
   if(pend)setTimeout(pendNext,350);
 }
 function bioImport(){
@@ -986,6 +1025,7 @@ function cbLabel(r){
 }
 function cbBal(d,incl){
   const o=db.settings.cbOpen;if(!o)return null;
+  if(cbDirty)cbAutoBuild();
   let c=+o.cash||0,b=+o.bank||0;
   db.personal.forEach(r=>{if(r.date<o.date)return;if(incl?r.date>d:r.date>=d)return;const e=cbEff(r);c+=e.cash;b+=e.bank});
   return{cash:c,bank:b,total:c+b};
@@ -1048,13 +1088,19 @@ const p2=n=>String(n).padStart(2,'0');
 const nowKey=()=>{const d=new Date();return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())+'T'+p2(d.getHours())+':'+p2(d.getMinutes())};
 const hm=t=>{if(!t)return '';const [h,m]=t.split(':').map(Number);return (h%12||12)+':'+p2(m)+' '+(h<12?'सुबह':h<16?'दोपहर':h<20?'शाम':'रात')};
 const rkLabel=k=>k?dShort(k.slice(0,10))+', '+hm(k.slice(11,16)):'';
+function noteListHtml(){
+  const f=ui.nF||'all',q=(ui.nQ||'').trim().toLowerCase();
+  const L=db.notes.filter(n=>(f==='all'||(f==='rem'&&n.remind&&!n.done)||(f==='done'&&n.done))&&(!q||((n.title||'')+' '+(n.text||'')).toLowerCase().includes(q))).slice().sort((a,b)=>(b.date+(b.time||'')).localeCompare(a.date+(a.time||'')));
+  return L.length?L.map(n=>`<div class="note" style="background:${n.color||NCOL[0]}"><div data-act="edit-note" data-id="${n.id}">${n.title?`<div class="nt">${esc(n.title)}</div>`:''}<div class="nb">${esc(n.text||'')}</div><div class="nm2">📅 ${dShort(n.date)} ${n.date.slice(0,4)} · 🕒 ${hm(n.time)}</div>${n.remind?`<div class="nr${!n.done&&n.remind<=nowKey()?' late':''}">⏰ याद दिलाना: ${rkLabel(n.remind)}${n.done?' (हो गया)':''}</div>`:''}</div><div class="btns" style="margin-top:8px"><button class="btn sm" data-act="note-done" data-id="${n.id}">${n.done?'↩ फिर खोलें':'✔ हो गया'}</button><button class="btn ghost sm" data-act="edit-note" data-id="${n.id}">बदलें</button><button class="btn ghost sm bad" data-act="del-note" data-id="${n.id}">हटाएँ</button></div></div>`).join(''):'<div class="card empty">'+(q?'कोई नोट नहीं मिला।':'अभी कोई नोट नहीं है। ऊपर "नया नोट" दबाइए।')+'</div>';
+}
 function renderNotes(){
-  const f=ui.nF||'all',L=db.notes.filter(n=>f==='all'||(f==='rem'&&n.remind&&!n.done)||(f==='done'&&n.done)).slice().sort((a,b)=>(b.date+(b.time||'')).localeCompare(a.date+(a.time||'')));
+  const f=ui.nF||'all';
   const chip=(k,t)=>`<button class="pick${f===k?' on':''}" data-act="note-f" data-f="${k}">${t}</button>`;
   const perm=('Notification' in window)&&Notification.permission==='default';
   $('v-notes').innerHTML=`<div class="btns" style="margin-bottom:10px"><button class="btn sm" data-act="add-note">➕ नया नोट</button>${perm?'<button class="btn ghost sm" data-act="note-perm">🔔 सूचना की अनुमति दें</button>':''}</div>
+  <div class="fld"><input id="note-q" type="search" placeholder="नोट में खोजें" value="${esc(ui.nQ||'')}" autocomplete="off"></div>
   <div class="chiprow" style="margin-bottom:10px">${chip('all','सब ('+db.notes.length+')')}${chip('rem','रिमाइंडर बाकी ('+db.notes.filter(n=>n.remind&&!n.done).length+')')}${chip('done','हो गया ('+db.notes.filter(n=>n.done).length+')')}</div>
-  ${L.length?L.map(n=>`<div class="note" style="background:${n.color||NCOL[0]}"><div data-act="edit-note" data-id="${n.id}">${n.title?`<div class="nt">${esc(n.title)}</div>`:''}<div class="nb">${esc(n.text||'')}</div><div class="nm2">📅 ${dShort(n.date)} ${n.date.slice(0,4)} · 🕒 ${hm(n.time)}</div>${n.remind?`<div class="nr${!n.done&&n.remind<=nowKey()?' late':''}">⏰ याद दिलाना: ${rkLabel(n.remind)}${n.done?' (हो गया)':''}</div>`:''}</div><div class="btns" style="margin-top:8px"><button class="btn sm" data-act="note-done" data-id="${n.id}">${n.done?'↩ फिर खोलें':'✔ हो गया'}</button><button class="btn ghost sm" data-act="edit-note" data-id="${n.id}">बदलें</button><button class="btn ghost sm bad" data-act="del-note" data-id="${n.id}">हटाएँ</button></div></div>`).join(''):'<div class="card empty">अभी कोई नोट नहीं है। ऊपर "नया नोट" दबाइए।</div>'}`;
+  <div id="note-list">${noteListHtml()}</div>`;
 }
 function noteSheet(id){
   const n=id?db.notes.find(x=>x.id===id):null,now=new Date();
@@ -1107,6 +1153,84 @@ document.addEventListener('click',e=>{
 });
 setInterval(noteCheck,15000);setTimeout(noteCheck,2500);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')setTimeout(noteCheck,500)});
+
+/* आधार: गैलरी में नाम से सेव, PIN */
+const fnSafe=t=>String(t||'वर्कर').trim().replace(/[\\\/:*?"<>|]+/g,'_').replace(/\s+/g,'_');
+function shrinkBlob(blob,max,q){return new Promise(res=>{blobImg(blob).then(({im,u})=>{if(!im){URL.revokeObjectURL(u);return res(null)}const k=Math.min(1,max/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(im,0,0,c.width,c.height);URL.revokeObjectURL(u);c.toBlob(b=>res(b),'image/jpeg',q)})})}
+async function dataBlob(du){const r=await fetch(du);return r.blob()}
+async function galDownload(items){
+  for(let i=0;i<items.length;i++){download(items[i][1],items[i][0]);await new Promise(r=>setTimeout(r,700))}
+  if(items.length)toast(items.length+' फोटो Downloads में सेव हुईं (गैलरी के Download एल्बम में)');
+}
+function galFlush(name){
+  const cb=$('aad-gal');if(!cb||!cb.checked)return;
+  const jobs=[['af','आगे'],['aph','आगे'],['ab','पीछे'],['abk','पीछे']].filter(x=>sheetCtx['raw_'+x[0]]).map(x=>[x[1],sheetCtx['raw_'+x[0]]]);
+  if(!jobs.length)return;
+  (async()=>{const items=[];for(const j of jobs){const b=await shrinkBlob(j[1],1800,.88);if(b)items.push([fnSafe(name)+'_आधार_'+j[0]+'.jpg',b])}galDownload(items)})();
+}
+function galFromApp(k,id){
+  const r=k==='b'?bioRec(id):k==='x'?osW(id):worker(id);if(!r)return;
+  const w=k==='b'?bioFull(r):r,f=w.aadFront||w.aadhaarPhoto,b=w.aadBack||w.aadhaarBack;
+  (async()=>{const items=[];if(f)items.push([fnSafe(r.name)+'_आधार_आगे.jpg',await dataBlob(f)]);if(b)items.push([fnSafe(r.name)+'_आधार_पीछे.jpg',await dataBlob(b)]);galDownload(items)})();
+}
+let aadCb=null;
+function aadGate(cb){
+  if(!db.settings.pinHash||(ui.aadOk&&Date.now()-ui.aadOk<180000))return cb();
+  aadCb=cb;sheetCtx={type:'aadgate'};
+  openSheet('PIN डालिए',`<div class="form"><div class="hint">आधार की जानकारी देखने के लिए अपना PIN डालिए।</div><div class="fld"><input id="f-agpin" type="password" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="PIN"></div><div class="err" id="formErr" hidden></div><button class="btn wide" data-act="aad-pin">आगे बढ़ें</button></div>`);
+}
+async function aadPin(){
+  if(await hashPin($('f-agpin').value)!==db.settings.pinHash)return ferr('PIN गलत है');
+  ui.aadOk=Date.now();closeSheet();const cb=aadCb;aadCb=null;if(cb)cb();
+}
+async function fullBackup(share){
+  if(IMGNEED.size){toast('फोटो अभी खुल रही हैं, कुछ सेकंड बाद फिर दबाइए');return}
+  if(inFrame()){toast('यह पूर्वावलोकन है। फाइल सेव इंस्टॉल किए हुए ऐप में होगी');return}
+  const text=JSON.stringify(db),name='MeraLabourKhata_POORA_'+today()+'.json';let how='';
+  if(share&&navigator.canShare){try{const f=new File([text],name,{type:'application/json'});if(navigator.canShare({files:[f]})){await navigator.share({files:[f],title:name});how='share'}}catch(e){if(e&&e.name==='AbortError')return}}
+  if(!how){download(new Blob([text],{type:'application/json'}),name);how='dl'}
+  db.settings.lastFull=today();toast(how==='share'?'पूरा बैकअप शेयर हो गया':'पूरा बैकअप Downloads में सेव हुआ: '+name);save();
+}
+
+/* कैश बुक में अपने-आप बनने वाली एंट्री */
+function cbAutoBuild(){
+  cbDirty=false;
+  db.personal=db.personal.filter(r=>!r.auto);
+  const o=db.settings.cbOpen;if(!o)return;
+  const isC=m=>/^(नकद|)$/.test(m||'नकद');
+  const add=(src,date,kind,party,amount,method,purpose,sp)=>{
+    amount=+amount||0;if(!date||date<o.date||!(amount>0))return;
+    const c=sp?+sp.cash||0:(isC(method)?amount:0),b=sp?+sp.bank||0:(isC(method)?0:amount);
+    db.personal.push({id:'a:'+src,auto:true,src,date,kind,party,amount,purpose,cat:'अन्य',method:(c>0&&b>0)?'दोनों':(b>0?'ऑनलाइन':'नकद'),cash:c,bank:b,due:'',work:'लागू नहीं',note:''});
+  };
+  db.expenses.forEach(e=>add('e'+e.id,e.date,'kharcha','अन्य खर्च'+(e.cat?' · '+e.cat:''),e.amount,e.method,e.note||'',(e.cash!=null||e.bank!=null)?{cash:e.cash,bank:e.bank}:null));
+  db.transactions.forEach(t=>{const w=worker(t.workerId);add('t'+t.id,t.date,'kharcha','मजदूर: '+(w?w.name:''),t.amount,t.method,t.type==='advance'?'एडवांस':'मजदूरी भुगतान',null)});
+  db.outside.filter(r=>r.kind==='pay').forEach(r=>add('o'+r.id,r.date,'kharcha','बाहरी लेबर: '+(r.contractor||''),r.amount,r.method,r.ptype==='advance'?'एडवांस':'भुगतान',null));
+  db.lentpay.forEach(p=>add('l'+p.id,p.date,'wapas_mila','मेरी लेबर का पैसा: '+(p.contractor||''),p.amount,p.method,'दूसरे ठेकेदार से मिला',null));
+}
+function kSpendCard(rg){
+  const L=db.personal.filter(r=>r.kind==='kharcha'&&r.date>=rg.s&&r.date<=rg.e),m={};
+  L.forEach(r=>{const n=(r.auto?r.party:(r.party||r.purpose||r.cat))||'अन्य';m[n]=(m[n]||0)+r.amount});
+  const rows=Object.keys(m).map(n=>[n,m[n]]).sort((a,b)=>b[1]-a[1]).slice(0,8);
+  if(!rows.length)return '';
+  return `<div class="card"><h3>इस महीने किस पर कितना खर्च</h3>${rows.map(r=>`<div class="kv"><span>${esc(r[0])}</span><b>${money(r[1])}</b></div>`).join('')}<div class="kv total"><span>कुल खर्च</span><b>${money(sum(L,r=>r.amount))}</b></div></div>`;
+}
+function cbPdfData(){
+  const o=db.settings.cbOpen,rg=monthRange(ui.kMonth),from=rg.s>o.date?rg.s:o.date;
+  const L=db.personal.filter(r=>r.date>=from&&r.date<=rg.e).sort((a,b)=>a.date.localeCompare(b.date));
+  const rows=[];let tin=0,tout=0;
+  Array.from(new Set(L.map(r=>r.date))).forEach(d=>{
+    const a=cbBal(d,false);let c=a.cash,b=a.bank;
+    rows.push([dShort(d),'सुबह का बैलेंस','','',nfmt(c),nfmt(b)]);
+    L.filter(r=>r.date===d).forEach(r=>{
+      const e=cbEff(r);c+=e.cash;b+=e.bank;const tr=TR.includes(r.kind),inn=kIn(r),am=nfmt(r.amount);
+      if(!tr){if(inn)tin+=r.amount;else tout+=r.amount}
+      rows.push(['',KIND[r.kind]+(r.party?' – '+r.party:'')+(r.purpose?' | '+r.purpose:'')+' ('+cbLabel(r)+')',(inn&&!tr)?am:'',tr?'⇄ '+am:(!inn?am:''),nfmt(c),nfmt(b)]);
+    });
+  });
+  const endD=rg.e<today()?rg.e:today(),st=cbBal(from,false),en=cbBal(endD,true);
+  return{rows,tin,tout,st,en,from};
+}
 function osHomeCard(){
   if(!db.osw.length)return `<div class="card"><h3>बाहर की लेबर (दूसरे राज्य की)</h3><div class="muted">नाम, आधार, ठेकेदार, रहना-खाना और पूरा हिसाब एक जगह।</div><div style="margin-top:8px"><button class="btn ghost sm" data-go="ostate">शुरू करें</button></div></div>`;
   const D=osDash(today().slice(0,7));
@@ -1304,11 +1428,11 @@ function saveWorker(id){
   if(mode==='monthly'&&o.salary<=0)return ferr('मासिक वेतन भरें');
   if(mode==='daily'&&o.daily<=0)return ferr('दैनिक मजदूरी भरें');
   if(mode==='hourly'&&o.hourly<=0)return ferr('घंटे की मजदूरी भरें');
-  if(storeUsed()-(old?JSON.stringify(old).length:0)+JSON.stringify(o).length>4900000)return ferr('फोन की जगह भरने वाली है। पहले बैकअप लीजिए, फिर किसी पुराने वर्कर की आधार फोटो हटाइए।');
+  if(storeUsed()-slim(old)+slim(o)>4900000)return ferr('फोन की जगह भरने वाली है। पहले बैकअप लीजिए, फिर किसी पुराने वर्कर की आधार फोटो हटाइए।');
   const i=db.workers.findIndex(x=>x.id===o.id);
   if(i>=0)db.workers[i]=o;else db.workers.push(o);
   if(old&&$('f-wre')&&$('f-wre').checked)reprice(o.id,today().slice(0,8)+'01');
-  closeSheet();toast('मजदूर सेव हो गया');save();
+  galFlush(o.name);closeSheet();toast('मजदूर सेव हो गया');save();
   if(pend)setTimeout(pendNext,350);
 }
 
@@ -1485,7 +1609,7 @@ function bioCard(w){
   ${ui.showAad&&(w.aadFront||w.aadBack)?`<div style="margin-top:8px">${[w.aadFront,w.aadBack].filter(Boolean).map(x=>`<img src="${x}" alt="आधार" style="width:100%;border-radius:10px;border:1px solid var(--line);margin-top:6px">`).join('')}</div>`:''}
   ${has?'':'<div class="muted">अभी फोटो, पता, आधार आदि नहीं भरे हैं। "जानकारी भरें / बदलें" दबाएँ।</div>'}
   <div class="btns" style="margin-top:10px"><button class="btn sm" data-act="bio-sheet" data-mode="pdf">बायोडाटा PDF</button><button class="btn sm" data-act="bio-sheet" data-mode="share">WhatsApp पर भेजें</button><button class="btn ghost sm" data-act="bio-sheet" data-mode="text">टेक्स्ट कॉपी</button></div>
-  <div class="btns" style="margin-top:8px"><button class="btn ghost sm" data-act="edit-worker" data-id="${w.id}">जानकारी भरें / बदलें</button>${(w.aadhaar||w.bankAcc||w.aadFront||w.aadBack)?`<button class="btn ghost sm" data-act="aad-toggle">${ui.showAad?'आधार/बैंक छुपाएँ':'आधार/बैंक पूरा दिखाएँ'}</button>`:''}</div></div>`;
+  <div class="btns" style="margin-top:8px"><button class="btn ghost sm" data-act="edit-worker" data-id="${w.id}">जानकारी भरें / बदलें</button>${(w.aadhaar||w.bankAcc||w.aadFront||w.aadBack)?`<button class="btn ghost sm" data-act="aad-toggle">${ui.showAad?'आधार/बैंक छुपाएँ':'आधार/बैंक पूरा दिखाएँ'}</button>`:''}${(w.aadFront||w.aadBack)?`<button class="btn ghost sm" data-act="aad-gal" data-k="w" data-id="${w.id}">💾 आधार गैलरी में सेव</button>`:''}</div></div>`;
 }
 function bioSheet(mode,oid,bid){
   const w=bid?bioRec(bid):oid?osW(oid):worker(ui.cardW);if(!w)return;
@@ -1560,10 +1684,11 @@ const KIND={kharcha:'खर्च',liya:'पैसे लिए (उधार)',
 const TR=['nikala','jama'];
 const KIN=['liya','wapas_mila'],CATS=['घर','काम / दुकान','मजदूर','यात्रा','दवाई / इलाज','बिजली / किराया','अन्य'],WORK=['लागू नहीं','हुआ','बाकी'];
 const kIn=r=>KIN.includes(r.kind);
-function kParties(){return Array.from(new Set(db.personal.map(r=>(r.party||'').trim()).filter(Boolean))).sort()}
+function kParties(){if(cbDirty)cbAutoBuild();return Array.from(new Set(db.personal.filter(r=>!r.auto).map(r=>(r.party||'').trim()).filter(Boolean))).sort()}
 function kBal(){
+  if(cbDirty)cbAutoBuild();
   const m={};
-  db.personal.forEach(r=>{const n=(r.party||'').trim();if(!n||r.kind==='kharcha'||TR.includes(r.kind))return;m[n]=(m[n]||0)+(kIn(r)?-r.amount:r.amount)});
+  db.personal.forEach(r=>{const n=(r.party||'').trim();if(!n||r.auto||r.kind==='kharcha'||TR.includes(r.kind))return;m[n]=(m[n]||0)+(kIn(r)?-r.amount:r.amount)});
   return Object.keys(m).map(n=>({name:n,net:Math.round(m[n]*100)/100})).sort((a,b)=>Math.abs(b.net)-Math.abs(a.net));
 }
 function kDues(){
@@ -1572,12 +1697,14 @@ function kDues(){
 }
 function kRow(r){
   const inn=kIn(r),chips=[`<span class="chip ${inn?'good':r.kind==='kharcha'?'warn':''}">${KIND[r.kind]}</span>`];
+  if(r.auto)chips.push('<span class="chip acc">अपने-आप</span>');
   if(r.work==='बाकी')chips.push('<span class="chip bad">काम बाकी</span>');else if(r.work==='हुआ')chips.push('<span class="chip good">काम हुआ</span>');
   if(r.due&&(r.kind==='liya'||r.kind==='diya'))chips.push(`<span class="chip ${r.due<today()?'bad':'acc'}">${r.kind==='liya'?'देना':'लेना'}: ${dShort(r.due)}</span>`);
   const sub=[dShort(r.date),TR.includes(r.kind)?'':r.cat,cbLabel(r)].filter(Boolean).join(' · ');
-  return `<div class="row rec" data-act="edit-k" data-id="${r.id}"><div class="mid"><div class="nm">${esc(r.party||r.purpose||(TR.includes(r.kind)?KIND[r.kind]:'खर्च'))}</div><div class="chips">${chips.join('')}</div>${r.purpose&&r.party?`<div class="sub">काम: ${esc(r.purpose)}</div>`:''}${r.note?`<div class="sub">कारण: ${esc(r.note)}</div>`:''}<div class="sub">${esc(sub)}</div></div><div class="end"><div class="amt ${inn?'good':''}">${TR.includes(r.kind)?'⇄ ':inn?'+':'−'}${money(r.amount)}</div></div><button class="ibtn bad" data-act="del" data-arr="personal" data-id="${r.id}" aria-label="हटाएँ">${ic('trash',18)}</button></div>`;
+  return `<div class="row rec" data-act="${r.auto?'k-auto':'edit-k'}" data-id="${r.id}"><div class="mid"><div class="nm">${esc(r.party||r.purpose||(TR.includes(r.kind)?KIND[r.kind]:'खर्च'))}</div><div class="chips">${chips.join('')}</div>${r.purpose&&r.party?`<div class="sub">काम: ${esc(r.purpose)}</div>`:''}${r.note?`<div class="sub">कारण: ${esc(r.note)}</div>`:''}<div class="sub">${esc(sub)}</div></div><div class="end"><div class="amt ${inn?'good':''}">${TR.includes(r.kind)?'⇄ ':inn?'+':'−'}${money(r.amount)}</div></div>${r.auto?'':`<button class="ibtn bad" data-act="del" data-arr="personal" data-id="${r.id}" aria-label="हटाएँ">${ic('trash',18)}</button>`}</div>`;
 }
 function kFiltered(){
+  if(cbDirty)cbAutoBuild();
   const m=ui.kMonth,rg=monthRange(m),bal=kBal(),net={};bal.forEach(b=>net[b.name]=b.net);
   let list=db.personal;
   if(ui.kParty)list=list.filter(r=>(r.party||'').trim()===ui.kParty);
@@ -1601,6 +1728,7 @@ function renderKhata(){
   ${dues.length?`<div class="card"><h3>जल्दी देना / लेना है</h3>${dues.map(r=>`<div class="kv"><span>${esc(r.party)} · ${r.kind==='liya'?'मुझे देना':'मुझे लेना'} · ${dShort(r.due)}${r.due<today()?' (देर)':''}</span><b>${money(r.left)}</b></div>`).join('')}</div>`:''}
   <div class="btns"><button class="btn" data-act="add-k">+ नई एंट्री</button><button class="btn ghost" data-act="k-pdf">PDF स्टेटमेंट</button><button class="btn ghost" data-act="k-pdf" data-share="1">WhatsApp पर PDF भेजें</button></div>
   <div class="card"><h3>किसका कितना बाकी</h3>${bal.length?bal.map(b=>`<div class="row"><div class="mid"><div class="nm">${esc(b.name)}</div><div class="sub">${b.net>.005?'वह मुझे देगा':b.net<-.005?'मुझे उसे देना है':'हिसाब बराबर'}</div></div><div class="end"><div class="amt ${b.net>.005?'good':b.net<-.005?'bad':''}">${money(Math.abs(b.net))}</div></div><button class="ibtn" data-act="k-party" data-n="${esc(b.name)}" aria-label="खाता देखें">${ic('chev',18)}</button></div>`).join(''):'<div class="muted">किसी से लेन-देन दर्ज नहीं है।</div>'}</div>
+  ${kSpendCard(rg)}
   <div class="chiprow" role="group" aria-label="छाँटें">${F.map(f=>`<button class="pick${!ui.kParty&&ui.kFilter===f[0]?' on':''}" data-act="k-filter" data-f="${f[0]}">${f[1]}</button>`).join('')}</div>
   ${ui.kParty?`<div class="card"><div class="kv"><span>खाता: <b>${esc(ui.kParty)}</b></span><b>${money(Math.abs((bal.find(b=>b.name===ui.kParty)||{net:0}).net))}</b></div><div class="btns" style="margin-top:8px"><button class="btn sm" data-act="k-settle" data-n="${esc(ui.kParty)}">हिसाब चुकता करें</button><button class="btn ghost sm" data-act="k-pdf">इसका PDF</button><button class="btn ghost sm" data-act="k-pdf" data-share="1">WhatsApp पर भेजें</button><button class="btn ghost sm" data-act="k-party" data-n="">सब देखें</button></div></div>`:''}
   ${kListHtml(list)}
@@ -1641,6 +1769,7 @@ function saveK(){
   closeSheet();toast('एंट्री सेव हो गई');save();
 }
 function kStatement(party){
+  if(cbDirty)cbAutoBuild();
   const rg=monthRange(ui.kMonth);
   let list=db.personal.filter(r=>!TR.includes(r.kind)&&(party?(r.party||'').trim()===party:(r.date>=rg.s&&r.date<=rg.e))).slice().sort((a,b)=>a.date.localeCompare(b.date));
   let run=0;
@@ -1656,6 +1785,12 @@ function kStatement(party){
   return{rows,tin,tout,list,bal,party,rg};
 }
 function kPdf(){
+  if(db.settings.cbOpen&&!ui.kParty){
+    const d=cbPdfData(),own=(db.settings.owner||'')+(db.settings.brand?' · '+db.settings.brand:'');
+    const o={title:'कैश बुक स्टेटमेंट',owner:own,sub:monthLabel(ui.kMonth),summary:[['शुरुआत में कैश',money(d.st.cash)],['शुरुआत में बैंक',money(d.st.bank)],['कुल आए (+)',money(d.tin)],['कुल गए (−)',money(d.tout)],['अंत में कैश',money(d.en.cash)],['अंत में बैंक',money(d.en.bank)],['अंत में कुल पैसा',money(d.en.total)]],
+      cols:[{h:'तारीख',w:.1},{h:'विवरण',w:.38},{h:'आए',w:.12,r:1},{h:'गए',w:.12,r:1},{h:'कैश बचा',w:.14,r:1},{h:'बैंक बचा',w:.14,r:1}],rows:d.rows,total:['कुल','',nfmt(d.tin),nfmt(d.tout),'','']};
+    savePdf(stmtPdf(o),'CashBook_'+ui.kMonth+'.pdf');return;
+  }
   const st=kStatement(ui.kParty||''),own=(db.settings.owner||'')+(db.settings.brand?' · '+db.settings.brand:'');
   const lena=sum(st.bal.filter(b=>b.net>0),b=>b.net),dena=-sum(st.bal.filter(b=>b.net<0),b=>b.net);
   const o={title:st.party?'खाता स्टेटमेंट – '+st.party:'निजी खाता स्टेटमेंट',owner:own,sub:st.party?'सभी तारीखें':dShort(st.rg.s)+' से '+dShort(st.rg.e),
@@ -1913,7 +2048,7 @@ function outSheet(){
     <div class="fld"><label class="lbl" for="f-ocount">कितने लोग</label><input id="f-ocount" type="number" min="1" step="1" inputmode="numeric" placeholder="जैसे 3"></div>
     <div class="fld"><label class="lbl" for="f-orate">रेट ₹ प्रति व्यक्ति</label><input id="f-orate" type="number" min="0" step=".01" inputmode="decimal" placeholder="रेट"></div></div></div>
     <div id="box-ocu"><span class="lbl">किसको कितने रुपये देने हैं (जितना काम, उतनी रकम)</span><div id="o-persons"></div><button type="button" class="btn ghost sm" data-act="out-addp">+ एक और व्यक्ति</button></div>
-    <div class="fld"><label class="lbl" for="f-opaid">भुगतान</label><select id="f-opaid"><option value="cash">नकद अभी दिया</option><option value="due">बाकी रखा (बाद में देंगे)</option></select></div>
+    <div class="fld"><label class="lbl" for="f-opaid">भुगतान</label><select id="f-opaid"><option value="cash">नकद अभी दिया</option><option value="online">ऑनलाइन अभी दिया</option><option value="due">बाकी रखा (बाद में देंगे)</option></select></div>
     <div class="fld"><label class="lbl" for="f-onote">विवरण</label><input id="f-onote" placeholder="वैकल्पिक"></div>
     <div class="preview" id="out-prev"></div>
     <div class="hint">हर व्यक्ति का नाम (वैकल्पिक), पुरुष/महिला और रात में कितने घंटे काम किया, यह लिखिए। शिफ्ट "रात" हो तो रकम अपने-आप बन जाएगी (पूरी रात ₹400/₹500, कम-ज्यादा घंटे पर घंटे के रेट से)। रकम आप खुद भी बदल सकते हैं।</div>
@@ -1945,7 +2080,7 @@ function saveOut0(){
       const pg=ps.filter(x=>x.gender===g);if(!pg.length)return;
       const tot=sum(pg,x=>x.amount),wid=uid();
       db.outside.push({id:wid,kind:'work',date,contractor:con,gender:g,shift:sh,count:pg.length,rate:tot/pg.length,persons:pg,note:$('f-onote').value.trim()});
-      if($('f-opaid').value==='cash')db.outside.push({id:uid(),kind:'pay',date,contractor:con,ptype:'payment',amount:tot,method:'नकद',note:'नकद (साथ में दिया)',ref:wid});
+      if($('f-opaid').value!=='due')db.outside.push({id:uid(),kind:'pay',date,contractor:con,ptype:'payment',amount:tot,method:$('f-opaid').value==='online'?'UPI':'नकद',note:($('f-opaid').value==='online'?'ऑनलाइन':'नकद')+' (साथ में दिया)',ref:wid});
     });
     ui.outMonth=date.slice(0,7);closeSheet();toast(ps.length+' व्यक्ति की एंट्री जुड़ गई');save();return;
   }
@@ -1956,7 +2091,7 @@ function saveOut0(){
   if(!date)return ferr('तारीख चुनें');
   const g=$('f-ogender').value,sh=$('f-oshift').value,wid=uid();
   db.outside.push({id:wid,kind:'work',date,contractor:con,gender:g,shift:sh,count:n,rate:r,note:$('f-onote').value.trim()});
-  if($('f-opaid').value==='cash')db.outside.push({id:uid(),kind:'pay',date,contractor:con,ptype:'payment',amount:n*r,method:'नकद',note:'नकद (साथ में दिया)',ref:wid});
+  if($('f-opaid').value!=='due')db.outside.push({id:uid(),kind:'pay',date,contractor:con,ptype:'payment',amount:n*r,method:$('f-opaid').value==='online'?'UPI':'नकद',note:($('f-opaid').value==='online'?'ऑनलाइन':'नकद')+' (साथ में दिया)',ref:wid});
   db.settings.outRates=db.settings.outRates||{};db.settings.outRates[g+'|'+sh]=r;
   ui.outMonth=date.slice(0,7);
   closeSheet();toast('बाहरी लेबर जुड़ गया');save();
@@ -1996,14 +2131,16 @@ function expSheet(){
     <div class="g2"><div class="fld"><label class="lbl" for="f-edate">तारीख</label><input id="f-edate" type="date" value="${today()}"></div>
     <div class="fld"><label class="lbl" for="f-ecat">श्रेणी</label><select id="f-ecat"><option>खाना</option><option>चाय/पानी</option><option>यातायात</option><option>सामान</option><option>अन्य</option></select></div></div>
     <div class="fld"><label class="lbl" for="f-eamount">राशि ₹</label><input id="f-eamount" type="number" min="0" step=".01" inputmode="decimal" placeholder="0"></div>
+    <div class="fld"><label class="lbl" for="f-emethod">पैसा कैसे दिया</label><select id="f-emethod"><option>नकद</option><option>ऑनलाइन</option><option>दोनों</option></select></div>
+    <div class="g2" id="e-split" hidden><div class="fld"><label class="lbl" for="f-ecash">इसमें कैश ₹</label><input id="f-ecash" type="number" min="0" step=".01" inputmode="decimal"></div><div class="fld"><label class="lbl" for="f-ebank">इसमें ऑनलाइन ₹</label><input id="f-ebank" type="number" min="0" step=".01" inputmode="decimal"></div></div>
     <div class="fld"><label class="lbl" for="f-enote">विवरण</label><input id="f-enote" placeholder="किस काम का खर्च"></div>
     <div class="err" id="formErr" hidden></div>
     <button class="btn wide" data-act="save-exp">खर्च सेव करें</button></div>`);
 }
 function saveExp(){
-  const amount=+$('f-eamount').value;
+  const mt=$('f-emethod').value,ec=+$('f-ecash').value||0,eb=+$('f-ebank').value||0,amount=mt==='दोनों'?ec+eb:+$('f-eamount').value;
   if(amount<=0||!$('f-edate').value)return ferr('तारीख और सही राशि भरें');
-  db.expenses.push({id:uid(),date:$('f-edate').value,cat:$('f-ecat').value,amount,note:$('f-enote').value.trim()});
+  db.expenses.push({id:uid(),date:$('f-edate').value,cat:$('f-ecat').value,amount,note:$('f-enote').value.trim(),method:mt,cash:mt==='दोनों'?ec:mt==='नकद'?amount:0,bank:mt==='दोनों'?eb:mt==='ऑनलाइन'?amount:0});
   closeSheet();toast('खर्च सेव हो गया');save();
 }
 
@@ -2067,7 +2204,7 @@ async function backupCopy(){
   if(await copyText(backupText()))toast('बैकअप कॉपी हो गया');else showText('बैकअप डेटा',backupText());
 }
 function restoreRun(){
-  const txt=$('restoreText').value.trim(),err=$('restoreErr');
+  const txt=(window._rtxt||$('restoreText').value).trim(),err=$('restoreErr');
   err.hidden=true;
   if(!txt){err.textContent='पहले बैकअप फाइल चुनें या टेक्स्ट चिपकाएँ।';err.hidden=false;return}
   let x;
@@ -2078,7 +2215,7 @@ function restoreRun(){
     confirmSheet({title:monthLabel(x.month)+' की फाइल जोड़ें?',msg:'इस फाइल के रिकॉर्ड मौजूदा डेटा में जुड़ जाएँगे। एक जैसे रिकॉर्ड फाइल वाले से बदल जाएँगे। बाकी डेटा नहीं हटेगा।',ok:'जोड़ें',run:()=>{mergeMonth(x);$('restoreText').value='';toast('महीने की फाइल जुड़ गई');save()}});
     return;
   }
-  confirmSheet({title:'बैकअप वापस लाएँ?',msg:'मौजूदा डेटा की जगह बैकअप का डेटा आ जाएगा। पहले वर्तमान डेटा का बैकअप कॉपी कर लें।',ok:'वापस लाएँ',run:()=>{db=norm(x);$('restoreText').value='';toast('बैकअप वापस आ गया');save()}});
+  confirmSheet({title:'बैकअप वापस लाएँ?',msg:'मौजूदा डेटा की जगह बैकअप का डेटा आ जाएगा। पहले वर्तमान डेटा का बैकअप कॉपी कर लें।',ok:'वापस लाएँ',run:()=>{db=norm(x);IMGNEED.clear();window._rtxt='';$('restoreText').value='';toast('बैकअप वापस आ गया');save()}});
 }
 function clearSheet(){
   confirmSheet({title:'सारा डेटा मिटाएँ?',msg:'सभी मजदूर, हाजिरी, उत्पादन, खर्च और लेन-देन हमेशा के लिए मिट जाएँगे। क्या आपने बैकअप कॉपी कर लिया है?',ok:'सब मिटाएँ',danger:true,run:()=>{db=fresh();toast('सारा डेटा साफ हो गया');save()}});
@@ -2112,13 +2249,14 @@ function backupDue(){
 }
 function dueBanner(){
   if(ui.snooze)return '';
+  {const lf=db.settings.lastFull,has=db.workers.length||db.bio.length||db.personal.length;if(has&&(!lf||daysBetween(lf,today())>=7))return `<div class="banner"><p>${lf?'पूरा बैकअप '+daysBetween(lf,today())+' दिन से नहीं लिया।':'पूरा बैकअप अभी तक नहीं लिया।'} फोन खो जाए तो हिसाब बचाने के लिए अभी ले लें।</p><div class="quick"><button class="btn sm" data-act="full-bk" data-share="1">WhatsApp / Drive पर भेजें</button><button class="btn ghost sm" data-act="full-bk" data-share="0">फोन में सेव</button><button class="btn ghost sm" data-act="snooze">बाद में</button></div></div>`}
   const d=backupDue();if(!d)return '';
   const msg=d.why==='past'?monthLabel(d.m)+' पूरा हो गया। इसकी फाइल फोन में सेव कर लें।':monthLabel(d.m)+' की फाइल फोन में सेव कर लें।'+(d.last?' (पिछली बार '+dShort(d.last.slice(0,10))+')':'');
   return `<div class="banner"><p>${esc(msg)}</p><div class="quick"><button class="btn sm" data-act="month-save" data-m="${d.m}">सेव करें</button><button class="btn ghost sm" data-act="snooze">बाद में</button></div></div>`;
 }
 function monthData(m){
   const inM=r=>r.date&&r.date.slice(0,7)===m;
-  return{app:'maa-ganga-labour',version:2,month:m,savedAt:new Date().toISOString(),workers:db.workers.map(w=>{const o=Object.assign({},w);['aadhaar','bankAcc','ifsc','photo'].forEach(k=>delete o[k]);return o}),osw:db.osw.map(w=>{const o=Object.assign({},w);['aadhaar','aadhaarPhoto','bankAcc','ifsc','photo'].forEach(k=>delete o[k]);return o}),attendance:db.attendance.filter(inM),production:db.production.filter(inM),expenses:db.expenses.filter(inM),transactions:db.transactions.filter(inM),outside:db.outside.filter(inM),deductions:db.deductions.filter(inM),personal:db.personal.filter(inM),osatt:db.osatt.filter(inM),osexp:db.osexp.filter(inM),osleave:db.osleave.filter(inM),oscpay:db.oscpay.filter(inM),lent:db.lent.filter(inM),lentpay:db.lentpay.filter(inM),settings:{title:db.settings.title,brand:db.settings.brand,owner:db.settings.owner,phone:db.settings.phone,items:db.settings.items}};
+  return{app:'maa-ganga-labour',version:2,month:m,savedAt:new Date().toISOString(),workers:db.workers.map(w=>{const o=Object.assign({},w);['aadhaar','bankAcc','ifsc','photo','aadFront','aadBack'].forEach(k=>delete o[k]);return o}),osw:db.osw.map(w=>{const o=Object.assign({},w);['aadhaar','aadhaarPhoto','aadhaarBack','bankAcc','ifsc','photo'].forEach(k=>delete o[k]);return o}),attendance:db.attendance.filter(inM),production:db.production.filter(inM),expenses:db.expenses.filter(inM),transactions:db.transactions.filter(inM),outside:db.outside.filter(inM),deductions:db.deductions.filter(inM),personal:db.personal.filter(inM),osatt:db.osatt.filter(inM),osexp:db.osexp.filter(inM),osleave:db.osleave.filter(inM),oscpay:db.oscpay.filter(inM),lent:db.lent.filter(inM),lentpay:db.lentpay.filter(inM),settings:{title:db.settings.title,brand:db.settings.brand,owner:db.settings.owner,phone:db.settings.phone,items:db.settings.items}};
 }
 async function saveMonth(m,share){
   if(!/^\d{4}-\d{2}$/.test(m))return;
@@ -2508,7 +2646,7 @@ function renderOsw(){
   ${rows.map(x=>`<div class="kv"><span>${x[0]}</span><b style="text-align:right;overflow-wrap:anywhere;font-size:15px;font-family:var(--font-body)">${esc(x[1])}</b></div>`).join('')}
   <div class="kv"><span>दिए गए सामान</span><b style="text-align:right;overflow-wrap:anywhere;font-size:15px;font-family:var(--font-body)">${items.length?esc(items.join(', ')):'कुछ नहीं'}</b></div>
   ${ui.showAad?[w.aadhaarPhoto,w.aadhaarBack].filter(Boolean).map(x=>`<img src="${x}" alt="आधार फोटो" style="width:100%;border-radius:10px;border:1px solid var(--line);margin-top:8px">`).join(''):''}
-  <div class="btns" style="margin-top:10px"><button class="btn ghost sm" data-act="os-edit-w" data-id="${w.id}">जानकारी बदलें</button>${phClean(w.phone).length===10?`<a class="btn ghost sm" href="tel:${phClean(w.phone)}" style="text-decoration:none">📞 कॉल</a><a class="btn ghost sm" href="${waLink(w.phone)}" target="_blank" rel="noopener" style="text-decoration:none">💬 WhatsApp</a>`:''}${(w.aadhaar||w.aadhaarPhoto||w.aadhaarBack)?`<button class="btn ghost sm" data-act="aad-toggle2">${ui.showAad?'आधार छुपाएँ':'आधार दिखाएँ'}</button>`:''}<button class="btn ghost sm" data-act="os-bio" data-id="${w.id}">बायोडाटा PDF</button></div>
+  <div class="btns" style="margin-top:10px"><button class="btn ghost sm" data-act="os-edit-w" data-id="${w.id}">जानकारी बदलें</button>${phClean(w.phone).length===10?`<a class="btn ghost sm" href="tel:${phClean(w.phone)}" style="text-decoration:none">📞 कॉल</a><a class="btn ghost sm" href="${waLink(w.phone)}" target="_blank" rel="noopener" style="text-decoration:none">💬 WhatsApp</a>`:''}${(w.aadhaar||w.aadhaarPhoto||w.aadhaarBack)?`<button class="btn ghost sm" data-act="aad-toggle2">${ui.showAad?'आधार छुपाएँ':'आधार दिखाएँ'}</button>`:''}${(w.aadhaarPhoto||w.aadhaarBack)?`<button class="btn ghost sm" data-act="aad-gal" data-k="x" data-id="${w.id}">💾 आधार गैलरी में सेव</button>`:''}<button class="btn ghost sm" data-act="os-bio" data-id="${w.id}">बायोडाटा PDF</button></div>
   <div class="muted" style="margin-top:6px">यह जानकारी सिर्फ आपके फोन में रहती है।</div></div>
   <div class="mstep"><button class="ibtn" data-act="os-prev" aria-label="पिछला महीना">${ic('back',18)}</button><span>${monthLabel(m)}</span><button class="ibtn" data-act="os-next" aria-label="अगला महीना">${ic('chev',18)}</button></div>
   <div class="stats"><div class="stat"><span>काम के दिन</span><b>${hh(c.workDays)}</b></div><div class="stat"><span>कुल घंटे</span><b>${hh(c.hours)}</b></div><div class="stat"><span>OT घंटे</span><b>${hh(c.ot)}</b></div><div class="stat"><span>रात की शिफ्ट</span><b>${c.nights}</b></div></div>
@@ -2617,10 +2755,10 @@ function osSaveW(id){
   const extra=($('x-items').value||'').split(/[,،]/).map(s=>s.trim()).filter(Boolean);
   o.items=sheetCtx.items.filter(i=>OS_ITEMS.includes(i)).concat(extra);
   const old=id?osW(id):null;if(old){o.left=old.left;o.final=old.final}
-  if(storeUsed()-(old?JSON.stringify(old).length:0)+JSON.stringify(o).length>4900000)return ferr('फोन की जगह भरने वाली है। पहले बैकअप लीजिए, फिर किसी पुराने वर्कर की आधार फोटो हटाइए।');
+  if(storeUsed()-slim(old)+slim(o)>4900000)return ferr('फोन की जगह भरने वाली है। पहले बैकअप लीजिए, फिर किसी पुराने वर्कर की आधार फोटो हटाइए।');
   const i=db.osw.findIndex(x=>x.id===o.id);if(i>=0)db.osw[i]=o;else db.osw.push(o);
   if(old&&$('x-re')&&$('x-re').checked){const s=today().slice(0,8)+'01';db.osatt.forEach(a=>{if(a.workerId===o.id&&a.date>=s){a.hourlyRate=baseHourly(o);a.otRate=o.otRate;a.nightRate=osNight(o)}})}
-  ui.osW=o.id;closeSheet();toast('वर्कर सेव हो गया');save();
+  galFlush(o.name);ui.osW=o.id;closeSheet();toast('वर्कर सेव हो गया');save();
   if(pend)setTimeout(pendNext,350);
 }
 /* शीट: हाजिरी */
@@ -2847,7 +2985,10 @@ function osAct(a,d){
     case 'os-bio':bioSheet('pdf',d.id);return true;
     case 'os-item':{const i=d.i,s=sheetCtx.items;const k=s.indexOf(i);if(k>=0)s.splice(k,1);else s.push(i);document.querySelectorAll('[data-act="os-item"]').forEach(b=>b.classList.toggle('on',s.includes(b.dataset.i)));return true}
     case 'os-del':osDelSheet(d.arr,d.id);return true;
-    case 'aad-toggle2':ui.showAad=!ui.showAad;renderOsw();return true;
+    case 'aad-toggle2':if(ui.showAad){ui.showAad=false;renderOsw()}else aadGate(()=>{ui.showAad=true;renderOsw()});return true;
+    case 'aad-gal':aadGate(()=>galFromApp(d.k,d.id));return true;
+    case 'aad-pin':aadPin();return true;
+    case 'full-bk':fullBackup(d.share==='1');return true;
   }
   return false;
 }
@@ -2901,7 +3042,7 @@ function act(a,el){
     case 'bio-f':ui.bioF=d.f;renderBio();break;
     case 'bio-import':bioImport();break;
     case 'bio-st':bioStatus(d.id,d.s);break;
-    case 'bio-aad':ui.showAad=!ui.showAad;renderBiod();break;
+    case 'bio-aad':if(ui.showAad){ui.showAad=false;renderBiod()}else aadGate(()=>{ui.showAad=true;renderBiod()});break;
     case 'bio-card':ui.cardW=d.id;go('card');break;
     case 'bio-osw':ui.osW=d.id;go('osw');break;
     case 'bio-del':{const b=bioRec(d.id);if(b)confirmSheet({title:'बायोडाटा हटाएँ?',msg:b.name+' का बायोडाटा फोल्डर से हट जाएगा। मजदूर का हिसाब नहीं हटेगा।',ok:'हटाएँ',danger:true,run:()=>{db.bio=db.bio.filter(x=>x.id!==b.id);toast('हटा दिया');go('bio');save()}});break}
@@ -2937,7 +3078,7 @@ function act(a,el){
     case 'snooze':ui.snooze=true;renderHome();break;
     case 'items':itemsSheet();break;
     case 'photo-del':sheetCtx.photo='';{const im=$('w-photo-prev');if(im){im.hidden=true;im.removeAttribute('src')}}break;
-    case 'aad-toggle':ui.showAad=!ui.showAad;renderCard();break;
+    case 'aad-toggle':if(ui.showAad){ui.showAad=false;renderCard()}else aadGate(()=>{ui.showAad=true;renderCard()});break;
     case 'bio-sheet':bioSheet(d.mode,'',d.bid);break;
     case 'bio-go':bioGo(d.mode,d.oid,d.bid);break;
     case 'pin-set':pinSheet();break;
@@ -2946,6 +3087,7 @@ function act(a,el){
     case 'pin-remove-go':pinRemoveGo();break;
     case 'lock-go':lockTry();break;
     case 'lock-forgot':lockForgot();break;
+    case 'k-auto':toast('यह एंट्री अपने-आप बनी है। जहाँ से बनी है, वहीं बदलिए या हटाइए');break;
     case 'cb-open':cbOpenSheet();break;
     case 'save-cbo':saveCbo();break;
     case 'add-k-tr':kSheet('',{kind:d.k});break;
@@ -2997,12 +3139,15 @@ document.addEventListener('click',e=>{
   if(el.dataset.act)act(el.dataset.act,el);else go(el.dataset.go);
 });
 document.addEventListener('input',e=>{if(e.target.id==='f-kcash'||e.target.id==='f-kbank'){const a=$('f-kamt');if(a)a.value=(+$('f-kcash').value||0)+(+$('f-kbank').value||0)||''}
+  if(e.target.id==='f-ecash'||e.target.id==='f-ebank'){const a=$('f-eamount');if(a)a.value=(+$('f-ecash').value||0)+(+$('f-ebank').value||0)||''}
+  if(e.target.id==='note-q'){ui.nQ=e.target.value;const l=$('note-list');if(l)l.innerHTML=noteListHtml()}
   if(e.target.id==='bio-q'){ui.bioQ=e.target.value;const l=$('bio-list');if(l)l.innerHTML=bioRowsHtml()}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('layer').firstChild)closeSheet()});
 $('layer').addEventListener('change',e=>{
   const id=e.target.id;osOnEvent(e);
   if(id==='f-wphoto')readPhoto(e.target);
   if(id==='n-rem'){const bx=$('n-rbox');if(bx)bx.hidden=!e.target.checked}
+  if(id==='f-emethod'){const sp=$('e-split');if(sp)sp.hidden=e.target.value!=='दोनों'}
   if(id==='f-kmethod'){const sp=$('k-split');if(sp)sp.hidden=e.target.value!=='दोनों'}
   if(id==='b-photo')bioPhoto(e.target);
   if(id==='b-aadf')aadImg(e.target,'af','b-aadf-prev','b');
@@ -3026,9 +3171,10 @@ $('att-date').addEventListener('change',e=>{if(e.target.value){ui.attDate=e.targ
 ['sl-start','sl-end'].forEach(id=>$(id).addEventListener('change',()=>{ui.slStart=$('sl-start').value;ui.slEnd=$('sl-end').value;renderSlip()}));
 $('restoreFile').addEventListener('change',e=>{
   const f=e.target.files[0];if(!f)return;
-  const r=new FileReader();r.onload=()=>{$('restoreText').value=String(r.result||'')};r.readAsText(f);
+  const r=new FileReader();r.onload=()=>{const t=String(r.result||'');if(t.length>1500000){window._rtxt=t;$('restoreText').value='(बड़ी बैकअप फाइल चुन ली गई है। नीचे वापस लाएँ दबाइए)'}else{window._rtxt='';$('restoreText').value=t}};r.readAsText(f);
 });
 
+imgBoot();
 if(db.settings.pinHash)showLock();
 go('home');
 if('serviceWorker' in navigator&&location.protocol.startsWith('http')){window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}))}
