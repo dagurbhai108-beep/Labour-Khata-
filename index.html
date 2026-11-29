@@ -371,6 +371,7 @@ html{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset
     <section id="v-lent" class="page gut" hidden></section>
     <section id="v-bio" class="page gut" hidden></section>
     <section id="v-notes" class="page gut" hidden></section>
+    <section id="v-budget" class="page gut" hidden></section>
     <section id="v-biod" class="page gut" hidden></section>
     <section id="v-osw" class="page gut" hidden></section>
 
@@ -512,7 +513,7 @@ const DEFAULT_ITEMS=[
   {key:'b252',name:'252 पीस बंडल',rate:12,active:true},
   {key:'khilona',name:'खिलौना (हर पाउच)',rate:2,active:true,extra:true}
 ];
-const fresh=()=>({workers:[],attendance:[],production:[],expenses:[],transactions:[],outside:[],deductions:[],personal:[],osw:[],osatt:[],osexp:[],osleave:[],oscpay:[],lent:[],lentpay:[],bio:[],notes:[],settings:{title:'मेरा लेबर खाता',brand:'MAA GANGA',owner:'Mohanveer Singh Dagur',phone:'',exports:{},outRates:{},items:DEFAULT_ITEMS.map(x=>Object.assign({},x))}});
+const fresh=()=>({workers:[],attendance:[],production:[],expenses:[],transactions:[],outside:[],deductions:[],personal:[],osw:[],osatt:[],osexp:[],osleave:[],oscpay:[],lent:[],lentpay:[],advcut:[],bio:[],notes:[],settings:{title:'मेरा लेबर खाता',brand:'MAA GANGA',owner:'Mohanveer Singh Dagur',phone:'',exports:{},outRates:{},items:DEFAULT_ITEMS.map(x=>Object.assign({},x))}});
 function migrateProd(p){
   if(p.q)return p;
   const n280=Number(p.n280)||0,n500=Number(p.n500)||0,r280=Number(p.r280)||0,r500=Number(p.r500)||0,k=n280+n500;
@@ -523,7 +524,7 @@ function migrateProd(p){
 }
 function norm(d){
   const f=fresh();
-  ['workers','attendance','production','expenses','transactions','outside','deductions','personal','osw','osatt','osexp','osleave','oscpay','lent','lentpay','bio','notes'].forEach(k=>{if(!Array.isArray(d[k]))d[k]=f[k]});
+  ['workers','attendance','production','expenses','transactions','outside','deductions','personal','osw','osatt','osexp','osleave','oscpay','lent','lentpay','advcut','bio','notes'].forEach(k=>{if(!Array.isArray(d[k]))d[k]=f[k]});
   d.settings=Object.assign(f.settings,d.settings||{});
   if(!Array.isArray(d.settings.items)||!d.settings.items.length)d.settings.items=f.settings.items;
   d.production.forEach(migrateProd);
@@ -617,7 +618,7 @@ function calcAttendance(a){
 }
 const prodTotal=p=>sum(Object.keys(p.q||{}),k=>(Number(p.q[k])||0)*(Number((p.r||{})[k])||0));
 const earnings=wid=>sum(db.attendance.filter(a=>a.workerId===wid),a=>calcAttendance(a).wage);
-function balanceOf(w){const t=db.transactions.filter(x=>x.workerId===w.id);const adv=sum(t.filter(x=>x.type==='advance'),x=>x.amount),pay=sum(t.filter(x=>x.type==='payment'),x=>x.amount),earn=earnings(w.id);return{earn,adv,pay,bal:earn-adv-pay}}
+function balanceOf(w){const t=db.transactions.filter(x=>x.workerId===w.id);const adv=sum(t.filter(x=>x.type==='advance'&&!x.pend),x=>x.amount)+sum(db.advcut.filter(c=>c.workerId===w.id),c=>c.amount),pay=sum(t.filter(x=>x.type==='payment'),x=>x.amount),earn=earnings(w.id);return{earn,adv,pay,bal:earn-adv-pay}}
 function dayStats(date){const att=db.attendance.filter(a=>a.date===date);const cs=att.map(calcAttendance);return{att,present:att.filter(a=>!ABS.includes(a.status)).length,absent:att.filter(a=>a.status==='अनुपस्थित').length,hours:sum(cs,c=>c.hours),ot:sum(cs,c=>c.ot),wages:sum(cs,c=>c.wage)}}
 const payLabel=w=>w.payMode==='monthly'?'मासिक '+money(w.salary):w.payMode==='daily'?'दैनिक '+money(w.daily):money(w.hourly)+'/घंटा';
 const defIn=w=>w&&w.gender===FEM?'09:30':'09:00';
@@ -659,8 +660,8 @@ let cbDirty=true;
 function save(){cbDirty=true;persist();renderView();renderHeader()}
 
 /* navigation */
-const TITLES={notes:'नोट बुक',bio:'बायोडाटा फोल्डर',biod:'बायोडाटा',home:null,attendance:'हाजिरी',workers:'मजदूर',ledger:'हिसाब',more:'और',production:'उत्पादन',expenses:'अन्य खर्च',reports:'रिपोर्ट',settings:'सेटिंग / बैकअप',outside:'बाहरी (नकद) लेबर',slip:'पर्ची / हिसाब',card:'रिपोर्ट कार्ड',khata:'मेरा निजी खाता',ostate:'बाहर की लेबर',osw:'वर्कर का हिसाब',lent:'दी हुई लेबर'};
-const SUB=['production','expenses','reports','settings','outside','slip','card','khata','ostate','osw','lent','bio','biod','notes'];
+const TITLES={budget:'महीने का बजट',notes:'नोट बुक',bio:'बायोडाटा फोल्डर',biod:'बायोडाटा',home:null,attendance:'हाजिरी',workers:'मजदूर',ledger:'हिसाब',more:'और',production:'उत्पादन',expenses:'अन्य खर्च',reports:'रिपोर्ट',settings:'सेटिंग / बैकअप',outside:'बाहरी (नकद) लेबर',slip:'पर्ची / हिसाब',card:'रिपोर्ट कार्ड',khata:'मेरा निजी खाता',ostate:'बाहर की लेबर',osw:'वर्कर का हिसाब',lent:'दी हुई लेबर'};
+const SUB=['production','expenses','reports','settings','outside','slip','card','khata','ostate','osw','lent','bio','biod','notes','budget'];
 const TABOF=v=>SUB.includes(v)?'more':v;
 const FAB={attendance:'open-att',workers:'add-worker',ledger:'add-tx',production:'add-prod',expenses:'add-exp',outside:'add-out',slip:'add-ded',khata:'add-k',ostate:'os-add-w',lent:'add-lent',bio:'add-bio',notes:'add-note'};
 function renderHeader(){
@@ -690,7 +691,7 @@ function go(v,fromBack){
   renderView();renderHeader();
 }
 function renderView(){
-  ({home:renderHome,attendance:renderAttendance,workers:renderWorkers,ledger:renderLedger,production:renderProduction,expenses:renderExpenses,reports:renderReports,slip:renderSlip,outside:renderOutside,card:renderCard,khata:renderKhata,ostate:renderOstate,osw:renderOsw,lent:renderLent,bio:renderBio,biod:renderBiod,notes:renderNotes,more:()=>{},settings:renderMonths})[ui.view]();
+  ({home:renderHome,attendance:renderAttendance,workers:renderWorkers,ledger:renderLedger,production:renderProduction,expenses:renderExpenses,reports:renderReports,slip:renderSlip,outside:renderOutside,card:renderCard,khata:renderKhata,ostate:renderOstate,osw:renderOsw,lent:renderLent,bio:renderBio,biod:renderBiod,notes:renderNotes,budget:renderBudget,more:()=>{},settings:renderMonths})[ui.view]();
 }
 
 /* home */
@@ -713,6 +714,7 @@ function renderHome(){
   <div class="hero"><div class="date">${dfmt(t,{weekday:'long',day:'numeric',month:'long'})}</div><div class="lbl2">आज की मजदूरी</div><div class="big">${money(s.wages)}</div>
     <div class="hs-row"><div class="hs"><b>${s.present}</b><span>उपस्थित</span></div><div class="hs"><b>${s.absent}</b><span>अनुपस्थित</span></div><div class="hs"><b>${hh(s.hours)}</b><span>घंटे</span></div><div class="hs"><b>${hh(s.ot)}</b><span>OT घंटे</span></div></div></div>
   ${homeGrid()}
+  ${advHomeCard()}
   ${cbHomeCard()}
   ${noteHomeCard()}
   ${bioHomeCard()}
@@ -1078,7 +1080,7 @@ function kListHtml(list){
 
 /* ===== होम की बटन जाली ===== */
 function homeGrid(){
-  const B=[['production','📦','उत्पादन','#f59e0b,#d97706'],['khata','💰','मेरा निजी खाता<br>(कैश बुक)','#10b981,#047857'],['card','🧾','मजदूरों का रिपोर्ट कार्ड','#3b82f6,#1d4ed8'],['slip','📄','पर्ची हिसाब','#ec4899,#be185d'],['ostate','🚆','बाहर की लेबर<br>(दूसरे राज्य की)','#8b5cf6,#6d28d9'],['lent','🤝','दूसरे ठेकेदार की लेबर','#06b6d4,#0e7490'],['out:company','🏭','कंपनी','#ef4444,#b91c1c'],['out:contractor','👷','ठेकेदार कैश लेबर','#f97316,#c2410c'],['expenses','📌','अन्य','#64748b,#334155'],['reports','📊','रिपोर्ट','#14b8a6,#0f766e'],['settings','⚙️','सेटिंग','#6366f1,#4338ca'],['notes','📒','नोट बुक','#eab308,#a16207']];
+  const B=[['production','📦','उत्पादन','#f59e0b,#d97706'],['khata','💰','मेरा निजी खाता<br>(कैश बुक)','#10b981,#047857'],['card','🧾','मजदूरों का रिपोर्ट कार्ड','#3b82f6,#1d4ed8'],['slip','📄','पर्ची हिसाब','#ec4899,#be185d'],['ostate','🚆','बाहर की लेबर<br>(दूसरे राज्य की)','#8b5cf6,#6d28d9'],['lent','🤝','दूसरे ठेकेदार की लेबर','#06b6d4,#0e7490'],['out:company','🏭','कंपनी','#ef4444,#b91c1c'],['out:contractor','👷','ठेकेदार कैश लेबर','#f97316,#c2410c'],['expenses','📌','अन्य','#64748b,#334155'],['reports','📊','रिपोर्ट','#14b8a6,#0f766e'],['settings','⚙️','सेटिंग','#6366f1,#4338ca'],['notes','📒','नोट बुक','#eab308,#a16207'],['budget','📈','महीने का बजट','#0ea5e9,#0369a1']];
   return '<div class="hg">'+B.map(b=>{const o=b[0].indexOf('out:')===0;return `<button class="hb" style="background:linear-gradient(135deg,${b[3]})" ${o?`data-act="open-out" data-s="${b[0].slice(4)}"`:`data-go="${b[0]}"`}><i>${b[1]}</i><span>${b[2]}</span></button>`}).join('')+'</div>';
 }
 
@@ -1230,6 +1232,96 @@ function cbPdfData(){
   });
   const endD=rg.e<today()?rg.e:today(),st=cbBal(from,false),en=cbBal(endD,true);
   return{rows,tin,tout,st,en,from};
+}
+
+/* ===== एडवांस काटना (रिमाइंडर के साथ) ===== */
+function advPendList(wid){
+  let cut=sum(db.advcut.filter(c=>c.workerId===wid),c=>c.amount);
+  return db.transactions.filter(x=>x.workerId===wid&&x.type==='advance'&&x.pend).sort((a,b)=>a.date.localeCompare(b.date)).map(x=>{const u=Math.min(cut,x.amount);cut-=u;return{t:x,left:x.amount-u}}).filter(r=>r.left>.005);
+}
+function advPendAll(){
+  return db.workers.map(w=>{const l=advPendList(w.id);return{w,list:l,left:sum(l,r=>r.left),due:l.reduce((m,r)=>r.t.cutOn&&(!m||r.t.cutOn<m)?r.t.cutOn:m,'')}}).filter(x=>x.left>.005).sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999'));
+}
+function advHomeCard(){
+  const A=advPendAll();if(!A.length)return '';
+  const t=today(),late=A.some(x=>x.due&&x.due<=t);
+  return `<div class="card" style="margin-top:12px;border-left:6px solid ${late?'#ef4444':'#f59e0b'}"><h3>✂ एडवांस कटना बाकी${late?' — अभी काटने का समय':''}</h3>${A.slice(0,6).map(x=>`<div class="row"><div class="mid"><div class="nm">${esc(x.w.name)}</div><div class="sub">${x.due?'काटना: '+dShort(x.due)+(x.due<=t?' (समय आ गया)':''):'तारीख नहीं डाली'}</div></div><div class="end"><div class="amt bad">${money(x.left)}</div></div><button class="btn sm" data-act="adv-cut" data-id="${x.w.id}">काटें</button></div>`).join('')}<div class="kv total"><span>कुल बाकी एडवांस</span><b>${money(sum(A,x=>x.left))}</b></div></div>`;
+}
+function advCardHtml(w){
+  const L=advPendList(w.id),left=sum(L,r=>r.left),cuts=db.advcut.filter(c=>c.workerId===w.id).sort((a,b)=>b.date.localeCompare(a.date));
+  if(!L.length&&!cuts.length)return '';
+  return `<div class="card"${left>0?' style="border-left:6px solid #f59e0b"':''}><h3>एडवांस कटना बाकी</h3>${L.length?L.map(r=>`<div class="kv"><span>${dShort(r.t.date)} का एडवांस${r.t.cutOn?' · काटना: '+dShort(r.t.cutOn)+(r.t.cutOn<=today()?' (अभी)':''):''}</span><b>${money(r.left)}</b></div>`).join('')+`<div class="kv total"><span>कुल बाकी एडवांस</span><b class="bad">${money(left)}</b></div><div class="btns" style="margin-top:8px"><button class="btn sm" data-act="adv-cut" data-id="${w.id}">✂ सैलरी से काटें</button></div>`:'<div class="muted">कोई एडवांस बाकी नहीं।</div>'}${cuts.length?`<div class="lbl" style="margin-top:10px">अब तक कटा</div>`+cuts.map(c=>`<div class="row"><div class="mid"><div class="sub">${dShort(c.date)}${c.note?' · '+esc(c.note):''}</div></div><div class="end"><div class="amt">${money(c.amount)}</div></div><button class="ibtn bad" data-act="del" data-arr="advcut" data-id="${c.id}" aria-label="हटाएँ">${ic('trash',18)}</button></div>`).join(''):''}</div>`;
+}
+function advCutSheet(wid){
+  const w=worker(wid),L=advPendList(wid),left=sum(L,r=>r.left);
+  if(!w||left<=0){toast('इस पर कोई एडवांस बाकी नहीं');return}
+  sheetCtx={type:'advcut',wid,left};
+  openSheet('एडवांस काटें – '+w.name,`<div class="form"><div class="card"><div class="kv total"><span>कुल बाकी एडवांस</span><b class="bad">${money(left)}</b></div></div>
+  <div class="fld"><label class="lbl" for="f-acamt">कितना काटना है ₹</label><input id="f-acamt" type="number" min="0" step=".01" inputmode="decimal" value="${left}"></div>
+  <div class="btns"><button type="button" class="btn ghost sm" data-act="adv-full">पूरा काटें (${money(left)})</button></div>
+  <div class="fld"><label class="lbl" for="f-acdate">तारीख</label><input id="f-acdate" type="date" value="${today()}"></div>
+  <div class="fld"><label class="lbl" for="f-acnote">विवरण (वैकल्पिक)</label><input id="f-acnote" placeholder="जैसे इस महीने की सैलरी से"></div>
+  <div class="hint">थोड़ा काटना हो तो रकम घटा दें, बाकी आगे चलता रहेगा।</div>
+  <div class="err" id="formErr" hidden></div><button class="btn wide" data-act="save-advcut">काट दिया</button></div>`);
+}
+function saveAdvCut(){
+  const amt=+$('f-acamt').value,dt=$('f-acdate').value;
+  if(!(amt>0)||!dt)return ferr('सही रकम और तारीख भरें');
+  if(amt>sheetCtx.left+.005)return ferr('बाकी एडवांस से ज़्यादा नहीं काट सकते');
+  db.advcut.push({id:uid(),date:dt,workerId:sheetCtx.wid,amount:amt,note:$('f-acnote').value.trim()});
+  closeSheet();toast('एडवांस कट गया');save();
+}
+
+/* ===== महीने का बजट (अपने-आप बनता है) ===== */
+const bgM=()=>ui.bgMonth||today().slice(0,7);
+function budgetData(m){
+  const rg=monthRange(m),s0=rg.s,e0=rg.e,inM=r=>r.date>=s0&&r.date<=e0;
+  const sl=slipData(s0,e0),ls=labourSummary(s0,e0);
+  const lentT=sum(db.lent.filter(inM),r=>r.amount),lentGot=sum(db.lentpay.filter(inM),p=>p.amount);
+  const income=sl.total+lentT;
+  const txm=db.transactions.filter(inM),ownPaid=sum(txm.filter(x=>x.type==='payment'),x=>x.amount),ownAdv=sum(txm.filter(x=>x.type==='advance'),x=>x.amount);
+  const isC=r=>/^(नकद|)$/.test(r.method||'नकद'),pays=db.outside.filter(r=>r.kind==='pay'&&inM(r));
+  const outCash=sum(pays.filter(isC),r=>r.amount),outOnl=sum(pays.filter(r=>!isC(r)),r=>r.amount);
+  const cm={},cg=n=>cm[n]||(cm[n]={n,made:0,paid:0});
+  db.outside.filter(r=>r.kind==='work'&&inM(r)).forEach(r=>{cg(r.contractor||'-').made+=(+r.count||0)*(+r.rate||0)});
+  pays.forEach(r=>{cg(r.contractor||'-').paid+=r.amount});
+  const cons=Object.keys(cm).map(k=>cm[k]).sort((a,b)=>b.made-a.made);
+  const labour=ls.ownAmt+ls.outAmt;
+  const em={};db.expenses.filter(inM).forEach(x=>{const n=x.cat||'अन्य';em[n]=(em[n]||0)+x.amount});
+  db.personal.filter(r=>inM(r)&&!r.auto&&r.kind==='kharcha').forEach(r=>{const n=(r.party||r.purpose||r.cat)||'अन्य';em[n]=(em[n]||0)+r.amount});
+  const exps=Object.keys(em).map(k=>[k,em[k]]).sort((a,b)=>b[1]-a[1]),ownExp=sum(exps,x=>x[1]);
+  const ws=db.workers.map(w=>cardData(w.id,m)).filter(c=>c.present>0||c.earn>0);
+  const advs=advPendAll(),given={};txm.filter(x=>x.type==='advance').forEach(x=>{given[x.workerId]=(given[x.workerId]||0)+x.amount});
+  const ids=Array.from(new Set(Object.keys(given).concat(advs.map(a=>a.w.id))));
+  const advRows=ids.map(id=>{const w=worker(id),a=advs.find(x=>x.w.id===id);return{name:w?w.name:'-',given:given[id]||0,left:a?a.left:0,due:a&&a.due?a.due:''}});
+  const o=db.settings.cbOpen,cb=o?{st:cbBal(s0>o.date?s0:o.date,false),en:cbBal(e0<today()?e0:today(),true)}:null;
+  return{m,s:s0,e:e0,sl,ls,lentT,lentGot,income,ownPaid,ownAdv,outCash,outOnl,cons,labour,exps,ownExp,ws,advRows,cb,save:income-labour-ownExp};
+}
+function renderBudget(){
+  const m=bgM(),d=budgetData(m),R=(l,v,c)=>`<div class="kv"><span>${l}</span><b${c?` class="${c}"`:''}>${v}</b></div>`;
+  const T=(h,rows)=>`<div class="tw"><table class="compact"><thead><tr>${h.map((x,i)=>`<th${i?' class="n"':''}>${x}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map((x,i)=>`<td${i?' class="n"':''}>${x}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  $('v-budget').innerHTML=`<div class="mstep"><button class="ibtn" data-act="bg-prev" aria-label="पिछला महीना">${ic('back',18)}</button><span>${monthLabel(m)}</span><button class="ibtn" data-act="bg-next" aria-label="अगला महीना">${ic('chev',18)}</button></div>
+  <div class="stats"><div class="stat"><span>कुल कमाई</span><b class="good">${money(d.income)}</b></div><div class="stat"><span>लेबर का खर्च</span><b>${money(d.labour)}</b></div><div class="stat"><span>अपना खर्च</span><b>${money(d.ownExp)}</b></div><div class="stat"><span>बचत</span><b class="${d.save<0?'bad':'good'}">${money(d.save)}</b></div></div>
+  <div class="btns" style="margin:10px 0"><button class="btn" data-act="bg-pdf">PDF बनाएँ</button><button class="btn ghost" data-act="bg-pdf" data-share="1">WhatsApp पर PDF भेजें</button></div>
+  <div class="card"><h3>कमाई</h3>${R('उत्पादन पर्ची (कुल)',money(d.sl.total))}${R('पर्ची में कटौती (जानकारी)',money(d.sl.dTot))}${R('दूसरे ठेकेदारों को लेबर देने की कमाई',money(d.lentT))}${R('इसमें अब तक मिला',money(d.lentGot))}<div class="kv total"><span>कुल कमाई</span><b>${money(d.income)}</b></div></div>
+  <div class="card"><h3>लेबर का खर्च</h3>${R('अपनी लेबर की मजदूरी बनी',money(d.ls.ownAmt))}${R('उसमें दिया भुगतान',money(d.ownPaid))}${R('बाहरी लेबर का काम बना',money(d.ls.outAmt))}${R('बाहरी लेबर को नकद दिया',money(d.outCash))}${R('बाहरी लेबर को ऑनलाइन दिया',money(d.outOnl))}<div class="kv total"><span>कुल लेबर खर्च</span><b>${money(d.labour)}</b></div></div>
+  <div class="card"><h3>अपना खर्च (कहाँ कितना)</h3>${d.exps.length?d.exps.map(x=>R(esc(x[0]),money(x[1]))).join(''):'<div class="muted">कोई खर्च नहीं।</div>'}<div class="kv total"><span>कुल अपना खर्च</span><b>${money(d.ownExp)}</b></div></div>
+  <div class="card" style="border-left:6px solid ${d.save<0?'#ef4444':'#10b981'}"><h3>बचत</h3>${R('कमाई',money(d.income))}${R('लेबर खर्च घटाया','−'+money(d.labour))}${R('अपना खर्च घटाया','−'+money(d.ownExp))}<div class="kv total"><span>इस महीने की बचत</span><b class="${d.save<0?'bad':'good'}">${money(d.save)}</b></div>${d.cb?`${R('महीने की शुरुआत में कैश + बैंक',money(d.cb.st.total))}${R('अब कैश में',money(d.cb.en.cash))}${R('अब बैंक में',money(d.cb.en.bank))}<div class="kv total"><span>कुल पैसा हाथ में</span><b>${money(d.cb.en.total)}</b></div>`:'<div class="muted">कैश बुक शुरू करेंगे तो कैश और बैंक का हिसाब भी यहाँ दिखेगा।</div>'}</div>
+  <div class="card"><h3>बाहरी लेबर (ठेकेदार-वार)</h3>${d.cons.length?T(['नाम','बना','दिया','बाकी'],d.cons.map(c=>[esc(c.n),money(c.made),money(c.paid),money(c.made-c.paid)])):'<div class="muted">कोई एंट्री नहीं।</div>'}</div>
+  <div class="card"><h3>एडवांस</h3>${d.advRows.length?T(['नाम','इस माह दिया','बाकी','कब काटना'],d.advRows.map(a=>[esc(a.name),money(a.given),money(a.left),a.due?dShort(a.due):'–'])):'<div class="muted">कोई एडवांस नहीं।</div>'}</div>
+  <div class="card"><h3>अपनी लेबर की हाजिरी</h3>${d.ws.length?T(['नाम','दिन','घंटे','कमाई'],d.ws.map(c=>[esc(c.w.name),hh(c.workDays),hh(c.hours),money(c.earn)])):'<div class="muted">इस महीने कोई हाजिरी नहीं।</div>'}</div>`;
+}
+function budgetPdf(){
+  const d=budgetData(bgM()),n=x=>nfmt(Math.round(x)),own=(db.settings.owner||'')+(db.settings.brand?' · '+db.settings.brand:'');
+  const H=t=>['── '+t+' ──',''],rows=[H('कमाई'),['उत्पादन पर्ची (कुल)',n(d.sl.total)],['दूसरे ठेकेदारों को लेबर देने की कमाई',n(d.lentT)],['   इसमें अब तक मिला',n(d.lentGot)],['कुल कमाई',n(d.income)],
+    H('लेबर का खर्च'),['अपनी लेबर की मजदूरी बनी',n(d.ls.ownAmt)],['   उसमें दिया भुगतान',n(d.ownPaid)],['बाहरी लेबर का काम बना',n(d.ls.outAmt)],['   बाहरी लेबर को नकद दिया',n(d.outCash)],['   बाहरी लेबर को ऑनलाइन दिया',n(d.outOnl)],['कुल लेबर खर्च',n(d.labour)],
+    H('अपना खर्च')].concat(d.exps.map(x=>['   '+x[0],n(x[1])])).concat([['कुल अपना खर्च',n(d.ownExp)],H('बचत'),['कमाई − लेबर खर्च − अपना खर्च',n(d.save)]]);
+  if(d.cb)rows.push(['महीने की शुरुआत में कैश + बैंक',n(d.cb.st.total)],['अब कैश में',n(d.cb.en.cash)],['अब बैंक में',n(d.cb.en.bank)],['कुल पैसा हाथ में',n(d.cb.en.total)]);
+  const ex=[];
+  if(d.cons.length)ex.push({title:'बाहरी लेबर (ठेकेदार-वार)',cols:[{h:'नाम',w:.4},{h:'बना',w:.2,r:1},{h:'दिया',w:.2,r:1},{h:'बाकी',w:.2,r:1}],rows:d.cons.map(c=>[c.n,n(c.made),n(c.paid),n(c.made-c.paid)])});
+  if(d.advRows.length)ex.push({title:'एडवांस',cols:[{h:'नाम',w:.34},{h:'इस माह दिया',w:.22,r:1},{h:'बाकी',w:.2,r:1},{h:'कब काटना',w:.24,r:1}],rows:d.advRows.map(a=>[a.name,n(a.given),n(a.left),a.due?dShort(a.due):'–'])});
+  if(d.ws.length)ex.push({title:'अपनी लेबर की हाजिरी',cols:[{h:'नाम',w:.38},{h:'दिन',w:.14,r:1},{h:'घंटे',w:.18,r:1},{h:'कमाई',w:.3,r:1}],rows:d.ws.map(c=>[c.w.name,hh(c.workDays),hh(c.hours),n(c.earn)]),total:['कुल','',hh(sum(d.ws,c=>c.hours)),n(sum(d.ws,c=>c.earn))]});
+  savePdf(stmtPdf({title:'महीने का बजट रिपोर्ट',owner:own,sub:monthLabel(d.m),summary:[],cols:[{h:'विवरण',w:.7},{h:'राशि ₹',w:.3,r:1}],rows,total:['इस महीने की बचत',n(d.save)],extras:ex}),'Budget_'+d.m+'.pdf');
 }
 function osHomeCard(){
   if(!db.osw.length)return `<div class="card"><h3>बाहर की लेबर (दूसरे राज्य की)</h3><div class="muted">नाम, आधार, ठेकेदार, रहना-खाना और पूरा हिसाब एक जगह।</div><div style="margin-top:8px"><button class="btn ghost sm" data-go="ostate">शुरू करें</button></div></div>`;
@@ -1459,6 +1551,7 @@ function txSheet(wid){
     <div class="fld"><label class="lbl" for="f-tworker">मजदूर</label><select id="f-tworker">${list.map(w=>`<option value="${w.id}"${w.id===pick?' selected':''}>${esc(w.name)}</option>`).join('')}</select></div></div>
     <div class="g2"><div class="fld"><label class="lbl" for="f-ttype">प्रकार</label><select id="f-ttype"><option value="advance">एडवांस</option><option value="payment">मजदूरी भुगतान</option></select></div>
     <div class="fld"><label class="lbl" for="f-tamount">राशि ₹</label><input id="f-tamount" type="number" min="0" step=".01" inputmode="decimal" placeholder="0"></div></div>
+    <div class="fld" id="f-tcutbox"><label class="lbl" for="f-tcut">एडवांस कब काटना है</label><input id="f-tcut" type="date" value="${addDays(today().slice(0,7)+'-01',32).slice(0,7)+'-01'}"><div class="hint">इस तारीख पर ऐप याद दिलाएगा कि इस पर एडवांस बाकी है। पूरा या थोड़ा-थोड़ा काट सकते हैं।</div></div>
     <div class="g2"><div class="fld"><label class="lbl" for="f-tmethod">तरीका</label><select id="f-tmethod"><option>नकद</option><option>UPI</option><option>बैंक</option></select></div>
     <div class="fld"><label class="lbl" for="f-tnote">विवरण</label><input id="f-tnote" placeholder="वैकल्पिक"></div></div>
     <div class="err" id="formErr" hidden></div>
@@ -1467,7 +1560,7 @@ function txSheet(wid){
 function saveTx(){
   const amount=+$('f-tamount').value;
   if(!$('f-tworker').value||amount<=0||!$('f-tdate').value)return ferr('मजदूर, तारीख और सही राशि चुनें');
-  db.transactions.push({id:uid(),date:$('f-tdate').value,workerId:$('f-tworker').value,type:$('f-ttype').value,amount,method:$('f-tmethod').value,note:$('f-tnote').value.trim()});
+  db.transactions.push({id:uid(),date:$('f-tdate').value,workerId:$('f-tworker').value,type:$('f-ttype').value,amount,method:$('f-tmethod').value,note:$('f-tnote').value.trim(),pend:$('f-ttype').value==='advance',cutOn:$('f-ttype').value==='advance'?$('f-tcut').value:''});
   closeSheet();toast('लेन-देन सेव हो गया');save();
 }
 
@@ -1555,7 +1648,7 @@ function cardData(wid,m){
   const present=full+half+extra,workDays=full+extra+half*0.5;
   const nights=recs.filter(a=>!ABS.includes(a.status)&&(a.shift==='night'||a.shift==='both')).length;
   const tx=db.transactions.filter(x=>x.workerId===wid&&x.date>=rg.s&&x.date<=rg.e);
-  const earn=sum(cs,x=>x.c.wage),adv=sum(tx.filter(x=>x.type==='advance'),x=>x.amount),pay=sum(tx.filter(x=>x.type==='payment'),x=>x.amount);
+  const earn=sum(cs,x=>x.c.wage),adv=sum(tx.filter(x=>x.type==='advance'&&!x.pend),x=>x.amount)+sum(db.advcut.filter(c=>c.workerId===wid&&c.date>=rg.s&&c.date<=rg.e),c=>c.amount),pay=sum(tx.filter(x=>x.type==='payment'),x=>x.amount);
   return{w,m,rg,span,cs,full,half,extra,absent,leave,present,workDays,nights,
     pct:span?Math.min(100,Math.round(workDays/span*100)):0,
     hours:sum(cs,x=>x.c.hours),ot:sum(cs,x=>x.c.ot),otAmt:sum(cs,x=>x.c.otWage||0),
@@ -1588,6 +1681,7 @@ function renderCard(){
     <div class="kv"><span>घटाएँ: भुगतान</span><b>${money(c.pay)}</b></div>
     <div class="kv total"><span>इस महीने का बाकी</span><b class="${c.net<0?'bad':'good'}">${money(c.net)}</b></div>
     <div class="kv"><span>अब तक का कुल बाकी (सभी महीने)</span><b class="${c.all.bal<0?'bad':''}">${money(c.all.bal)}</b></div></div>
+  ${advCardHtml(c.w)}
   <div class="card"><h3>रोज़ का ब्यौरा</h3>${c.cs.length?`<div class="tw"><table class="compact"><thead><tr><th>तारीख</th><th>स्थिति</th><th class="n">घंटे</th><th class="n">OT</th><th class="n">राशि</th></tr></thead><tbody>${c.cs.map(x=>`<tr><td>${dShort(x.a.date)} ${wkd(x.a.date)}</td><td>${esc(x.a.status)}${x.a.shift==='night'?' · रात':x.a.shift==='both'?' · दिन+रात':''}</td><td class="n">${hh(x.c.hours)}</td><td class="n">${x.c.ot?hh(x.c.ot):'–'}</td><td class="n">${money(x.c.wage)}</td></tr>`).join('')}<tr class="sum"><td>कुल</td><td></td><td class="n">${hh(c.hours)}</td><td class="n">${hh(c.ot)}</td><td class="n">${money(c.earn)}</td></tr></tbody></table></div>`:'<div class="muted">इस महीने की हाजिरी दर्ज नहीं है।</div>'}</div>
   ${c.tx.length?`<div class="card"><h3>एडवांस / भुगतान</h3>${c.tx.slice().sort((a,b)=>a.date.localeCompare(b.date)).map(x=>`<div class="kv"><span>${dShort(x.date)} · ${x.type==='advance'?'एडवांस':'भुगतान'}${x.note?' · '+esc(x.note):''}</span><b>${money(x.amount)}</b></div>`).join('')}</div>`:''}
   <div class="btns"><button class="btn" data-act="card-share">कार्ड भेजें / कॉपी</button><button class="btn ghost" data-act="card-pdf">PDF</button><button class="btn ghost" data-act="card-pdf" data-share="1">WhatsApp पर PDF</button></div>`);
@@ -2145,7 +2239,7 @@ function saveExp(){
 }
 
 /* delete */
-const ARR_NAME={attendance:'हाजिरी',production:'उत्पादन',expenses:'खर्च',transactions:'लेन-देन',outside:'एंट्री (साथ में दिया नकद भुगतान भी हटेगा)',deductions:'कटौती',personal:'एंट्री',osatt:'हाजिरी',osexp:'एंट्री',osleave:'छुट्टी की एंट्री',oscpay:'भुगतान',lent:'दी हुई लेबर की एंट्री (साथ में मिला पैसा भी हटेगा)',lentpay:'मिला हुआ पैसा'};
+const ARR_NAME={advcut:'एडवांस कटौती',attendance:'हाजिरी',production:'उत्पादन',expenses:'खर्च',transactions:'लेन-देन',outside:'एंट्री (साथ में दिया नकद भुगतान भी हटेगा)',deductions:'कटौती',personal:'एंट्री',osatt:'हाजिरी',osexp:'एंट्री',osleave:'छुट्टी की एंट्री',oscpay:'भुगतान',lent:'दी हुई लेबर की एंट्री (साथ में मिला पैसा भी हटेगा)',lentpay:'मिला हुआ पैसा'};
 function delSheet(arr,id){
   confirmSheet({title:'रिकॉर्ड हटाएँ?',msg:'यह '+(ARR_NAME[arr]||'रिकॉर्ड')+' हटा दिया जाएगा।',ok:'हटाएँ',danger:true,run:()=>{db[arr]=db[arr].filter(x=>x.id!==id&&!(arr==='outside'&&x.ref===id));if(arr==='lent')db.lentpay=db.lentpay.filter(p=>p.ref!==id);toast('हटा दिया');save()}});
 }
@@ -2230,7 +2324,7 @@ function removeDemo(){
 }
 
 /* month files, reminders, storage */
-const DATA_KEYS=['attendance','production','expenses','transactions','outside','deductions','personal','osatt','osexp','osleave','oscpay','lent','lentpay'];
+const DATA_KEYS=['attendance','production','expenses','transactions','outside','deductions','personal','osatt','osexp','osleave','oscpay','lent','lentpay','advcut'];
 let installEv=null;
 function inFrame(){try{return window.top!==window.self}catch(e){return true}}
 function monthLabel(m){return /^\d{4}-\d{2}$/.test(m)?new Date(m+'-01T00:00:00').toLocaleDateString('hi-IN',{month:'long',year:'numeric'}):''}
@@ -3088,6 +3182,12 @@ function act(a,el){
     case 'lock-go':lockTry();break;
     case 'lock-forgot':lockForgot();break;
     case 'k-auto':toast('यह एंट्री अपने-आप बनी है। जहाँ से बनी है, वहीं बदलिए या हटाइए');break;
+    case 'adv-cut':advCutSheet(d.id);break;
+    case 'adv-full':{const a=$('f-acamt');if(a)a.value=sheetCtx.left;break}
+    case 'save-advcut':saveAdvCut();break;
+    case 'bg-prev':ui.bgMonth=addDays(bgM()+'-01',-1).slice(0,7);renderBudget();break;
+    case 'bg-next':ui.bgMonth=addDays(bgM()+'-01',32).slice(0,7);renderBudget();break;
+    case 'bg-pdf':shareMode=d.share==='1';budgetPdf();break;
     case 'cb-open':cbOpenSheet();break;
     case 'save-cbo':saveCbo();break;
     case 'add-k-tr':kSheet('',{kind:d.k});break;
@@ -3147,6 +3247,7 @@ $('layer').addEventListener('change',e=>{
   const id=e.target.id;osOnEvent(e);
   if(id==='f-wphoto')readPhoto(e.target);
   if(id==='n-rem'){const bx=$('n-rbox');if(bx)bx.hidden=!e.target.checked}
+  if(id==='f-ttype'){const b=$('f-tcutbox');if(b)b.hidden=e.target.value!=='advance'}
   if(id==='f-emethod'){const sp=$('e-split');if(sp)sp.hidden=e.target.value!=='दोनों'}
   if(id==='f-kmethod'){const sp=$('k-split');if(sp)sp.hidden=e.target.value!=='दोनों'}
   if(id==='b-photo')bioPhoto(e.target);
