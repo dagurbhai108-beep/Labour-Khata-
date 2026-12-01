@@ -278,9 +278,14 @@ tr.fin td{font-weight:700;font-size:15px;border-top:2px solid var(--line)}
 /* v4: होम जाली, कैश बुक, नोट बुक */
 .hg{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:12px}
 .hg2{grid-template-columns:1fr 1fr;gap:12px}.hb.big{min-height:112px;padding:16px 10px;font-size:18px}.hb.big i{font-size:34px}.hb.big small{font-weight:500;font-size:12px;opacity:.95}.hb.wide2{grid-column:span 2}
-.calcbox{padding:14px}.calc-expr{min-height:34px;font-size:22px;color:var(--ink2);text-align:right;word-break:break-all}.calc-res{min-height:48px;font-size:38px;font-weight:800;text-align:right;margin-bottom:10px}
-.calc-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.ck{border:0;border-radius:16px;font:inherit;font-size:26px;font-weight:700;min-height:62px;background:var(--card2,#eef2f7);color:var(--ink,#111);cursor:pointer}.ck:active{transform:scale(.96)}
-.ck.op{background:#f59e0b;color:#fff}.ck.op2{background:#cbd5e1;color:#111}.ck.eq{background:#10b981;color:#fff}.ck.z{grid-column:span 2}.hg2 .hb i{font-size:30px;font-style:normal}
+#v-calc{padding-bottom:110px}
+.calcbox{background:#000;border-radius:28px;padding:14px 14px 20px;color:#fff;margin-top:6px}
+.calc-top{display:flex}.ck-h{background:none;border:1px solid #444;color:#fff;border-radius:16px;padding:8px 14px;font:inherit;font-size:15px;cursor:pointer}
+.calc-expr{min-height:44px;font-size:30px;color:#9aa0a6;text-align:right;word-break:break-all;margin-top:22px}
+.calc-res{min-height:84px;font-size:64px;font-weight:400;text-align:right;color:#5eead4;line-height:1.1;margin-bottom:20px;word-break:break-all}
+.calc-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.ck{border:0;border-radius:50%;aspect-ratio:1;font:inherit;font-size:34px;font-weight:400;background:#1c1c1e;color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0}
+.ck:active{background:#3a3a3c}.ck.op{background:#2a2a2c;color:#fff}.ck.op2{background:#1c1c1e;color:#fff}.ck.clr{color:#f87171}.ck.eq{background:#1b8a77;color:#fff}.hg2 .hb i{font-size:30px;font-style:normal}
 .hb{border:0;border-radius:18px;padding:12px 4px 10px;color:#fff;font:inherit;font-weight:700;font-size:13px;line-height:1.25;min-height:94px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;box-shadow:0 4px 10px rgba(0,0,0,.25);cursor:pointer;text-align:center}
 .hb i{font-style:normal;font-size:28px;line-height:1}.hb:active{transform:scale(.97)}
 .daybar{padding:6px 0 8px;border-bottom:2px solid var(--line,#8884);margin-bottom:4px}
@@ -1418,40 +1423,44 @@ function pdMake(keys,share,name){
 /* ===== कैलकुलेटर ===== */
 const CALC_OPS='+−×÷';
 function calcEval(e){
-  const t=e.match(/\d*\.?\d+|\d+\.|[+−×÷]/g)||[];if(!t.length)return null;
-  const a=t.map(x=>CALC_OPS.includes(x)?x:parseFloat(x));
-  if(typeof a[0]==='string')a.unshift(0);
-  if(typeof a[a.length-1]==='string')a.pop();
-  const b=[a[0]];
-  for(let i=1;i<a.length;i+=2){const op=a[i],v=a[i+1];if(op==='×')b[b.length-1]*=v;else if(op==='÷')b[b.length-1]=v===0?NaN:b[b.length-1]/v;else b.push(op,v)}
-  let r=b[0];for(let i=1;i<b.length;i+=2)r=b[i]==='+'?r+b[i+1]:r-b[i+1];
-  return Math.round(r*1e8)/1e8;
+  let t=e.match(/\d*\.?\d+|\d+\.|[+−×÷()]/g)||[];if(!t.length)return null;
+  const u=[];t.forEach(x=>{const p=u[u.length-1];if(x==='('&&p&&(/^[\d.]/.test(p)||p===')'))u.push('×');if(/^[\d.]/.test(x)&&p===')')u.push('×');u.push(x)});
+  t=u;let i=0,expr;
+  const num=()=>{const x=t[i];if(x==null)return 0;if(x==='('){i++;const v=expr();if(t[i]===')')i++;return v}if(x==='−'){i++;return -num()}if(x==='+'){i++;return num()}i++;const v=parseFloat(x);return isNaN(v)?0:v};
+  const term=()=>{let v=num();while(t[i]==='×'||t[i]==='÷'){const o=t[i++],r=(t[i]==null||t[i]===')')?1:num();v=o==='×'?v*r:(r===0?NaN:v/r)}return v};
+  expr=()=>{let v=term();while(t[i]==='+'||t[i]==='−'){const o=t[i++],r=(t[i]==null||t[i]===')')?0:term();v=o==='+'?v+r:v-r}return v};
+  const v=expr();return Math.round(v*1e8)/1e8;
 }
 const calcFmt=r=>r==null?'':(Number.isFinite(r)?Number(r).toLocaleString('en-IN',{maximumFractionDigits:8}):'गलत');
 function calcHist(){try{return JSON.parse(localStorage.getItem('maaCalcHist')||'[]')}catch(e){return []}}
 function calcSave(h){try{localStorage.setItem('maaCalcHist',JSON.stringify(h.slice(0,40)))}catch(e){}}
 function calcKey(v){
   let E=ui.calcE||'';
+  const justDone=ui.calcJust;ui.calcJust=false;
+  if(justDone&&/^[\d.]$/.test(v))E='';
   if(v==='C')E='';
   else if(v==='B')E=E.slice(0,-1);
-  else if(v==='='){const r=calcEval(E);if(r!=null&&Number.isFinite(r)&&/[+−×÷]/.test(E.replace(/^−/,''))){const h=calcHist();h.unshift(E+' = '+calcFmt(r));calcSave(h);E=String(r)}}
+  else if(v==='='){const r=calcEval(E);if(r!=null&&Number.isFinite(r)&&/[+−×÷()]/.test(E.replace(/^−/,''))){const h=calcHist();h.unshift(E+' = '+calcFmt(r));calcSave(h);ui.calcPrev=E+' =';ui.calcJust=true;E=String(r)}}
+  else if(v==='()'){const op=(E.match(/\(/g)||[]).length,cl=(E.match(/\)/g)||[]).length,last=E.slice(-1);if(!E||CALC_OPS.includes(last)||last==='(')E+='(';else if(op>cl)E+=')';else E+='×('}
   else if(v==='%'){const m=E.match(/(\d*\.?\d+)$/);if(m){const b=parseFloat(m[1]),head=E.slice(0,-m[1].length),pm=head.match(/^(.*)([+−])$/);let x;if(pm&&pm[1]){x=calcEval(pm[1])*b/100}else x=b/100;E=head+String(Math.round(x*1e8)/1e8)}}
-  else if(CALC_OPS.includes(v)){if(!E){if(v==='−')E='−'}else if(CALC_OPS.includes(E.slice(-1))){E=E.slice(0,-1)+v}else E+=v}
+  else if(CALC_OPS.includes(v)){if(!E||E.slice(-1)==='('){if(v==='−')E+='−'}else if(CALC_OPS.includes(E.slice(-1))){E=E.slice(0,-1)+v}else E+=v}
   else if(v==='.'){const m=E.match(/(\d*\.?\d*)$/);if(!m||m[1].indexOf('.')<0)E+=(m&&m[1]?'':'0')+'.'}
   else E+=v;
   ui.calcE=E;calcPaint();
 }
 function calcPaint(){
-  const E=ui.calcE||'',r=calcEval(E),d=$('calc-expr');if(!d)return;
-  d.textContent=E||'0';
-  $('calc-res').textContent=E?(/[+−×÷]/.test(E.replace(/^−/,''))?'= '+calcFmt(r):calcFmt(r)):'';
+  const E=ui.calcE||'',d=$('calc-expr');if(!d)return;
+  const r=calcEval(E),has=/[+−×÷()]/.test(E.replace(/^−/,''));
+  if(ui.calcJust){d.textContent=ui.calcPrev||'';$('calc-res').textContent=calcFmt(r)}
+  else{d.textContent=has?E:'';$('calc-res').textContent=E?(has?calcFmt(r):E):'0'}
   const h=calcHist(),l=$('calc-hist');if(l)l.innerHTML=h.length?h.map(x=>`<div class="kv"><span>${esc(x.split(' = ')[0])}</span><b>${esc(x.split(' = ')[1]||'')}</b></div>`).join(''):'<div class="muted">अभी कोई हिसाब नहीं।</div>';
+  const hc=$('calc-hcard');if(hc)hc.hidden=!ui.calcH;
 }
 function renderCalc(){
-  const K=[['C','C','op2'],['B','⌫','op2'],['%','%','op2'],['÷','÷','op'],['7'],['8'],['9'],['×','×','op'],['4'],['5'],['6'],['−','−','op'],['1'],['2'],['3'],['+','+','op'],['0','0','z'],['.','.'],['=','=','eq']];
-  $('v-calc').innerHTML=`<div class="card calcbox"><div id="calc-expr" class="calc-expr">0</div><div id="calc-res" class="calc-res"></div>
+  const K=[['C','C','clr'],['B','⌫','clr'],['%','%','op2'],['÷','÷','op'],['7'],['8'],['9'],['×','×','op'],['4'],['5'],['6'],['−','−','op'],['1'],['2'],['3'],['+','+','op'],['()','( )','op2'],['0','0'],['.','.'],['=','=','eq']];
+  $('v-calc').innerHTML=`<div class="calcbox"><div class="calc-top"><button class="ck-h" data-act="calc-h" aria-label="पुराना हिसाब">🕘 पुराना हिसाब</button></div><div id="calc-expr" class="calc-expr">0</div><div id="calc-res" class="calc-res"></div>
   <div class="calc-grid">${K.map(k=>`<button class="ck ${k[2]||''}" data-act="calc" data-v="${k[0]}">${k[1]||k[0]}</button>`).join('')}</div></div>
-  <div class="card"><div class="kv" style="border:0"><h3 style="margin:0">पुराना हिसाब</h3><button class="btn ghost sm" data-act="calc-clr">साफ़ करें</button></div><div id="calc-hist"></div></div>`;
+  <div class="card" id="calc-hcard" style="margin-top:12px" hidden><div class="kv" style="border:0"><h3 style="margin:0">पुराना हिसाब</h3><button class="btn ghost sm" data-act="calc-clr">साफ़ करें</button></div><div id="calc-hist"></div></div>`;
   calcPaint();
 }
 function osHomeCard(){
@@ -3345,6 +3354,7 @@ function act(a,el){
     case 'pd-all':{const sel=pdSel(),ks=PDF_REPS.map(r=>r[0]).filter(k=>sel[k]);if(!ks.length){toast('कम से कम एक रिपोर्ट पर टिक लगाएँ');break}pdMake(ks,d.share==='1','Reports_'+pdM()+'.pdf');break}
     case 'pd-one':pdMake([d.k],false,'Report_'+d.k+'_'+pdM()+'.pdf');break;
     case 'calc':calcKey(d.v);break;
+    case 'calc-h':ui.calcH=!ui.calcH;calcPaint();break;
     case 'calc-clr':calcSave([]);calcPaint();break;
     case 'hub':ui.hubK=d.k;go('hub');break;
     case 'cb-open':cbOpenSheet();break;
