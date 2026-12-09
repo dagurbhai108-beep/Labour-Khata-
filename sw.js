@@ -1,4 +1,4 @@
-const CACHE = 'maa-ganga-labour-v32';
+const CACHE = 'maa-ganga-labour-v36';
 const FILES = ['./', './index.html', './manifest.json', './icon-v2-192.png', './icon-v2-512.png', './icon-v2-maskable-512.png'];
 
 self.addEventListener('install', event => {
@@ -17,6 +17,10 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET') return;
+
+  // The Number Lab app lives in its own folder with its own service worker.
+  // Do not touch it here, so its updates always show and our saved page is never overwritten.
+  if (new URL(req.url).pathname.indexOf('/number-lab/') !== -1) return;
 
   // Pages: try the network first so a new version shows up, fall back to the saved copy offline.
   if (req.mode === 'navigate') {
