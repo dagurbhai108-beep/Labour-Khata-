@@ -194,7 +194,7 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 .sh-head{display:flex;align-items:center;justify-content:space-between;gap:10px;position:sticky;top:0;background:var(--surface);padding-top:14px;padding-bottom:8px;z-index:1}
 .sh-head h2{margin:0;font-size:18px}
 .sh-body{padding-bottom:max(20px,env(safe-area-inset-bottom,0px))}
-.cmsg{margin:0 0 14px;color:var(--ink2)}
+.cmsg{white-space:pre-line;margin:0 0 14px;color:var(--ink2)}
 @media (prefers-reduced-motion:no-preference){
   .sheet{animation:up .22s ease-out}
   @keyframes up{from{transform:translate(-50%,100%)}to{transform:translate(-50%,0)}}
@@ -556,8 +556,13 @@ html{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset
         <div class="fld"><label class="lbl" for="restoreFile">बैकअप फाइल चुनें</label><input type="file" id="restoreFile" accept=".json,application/json"></div>
         <div class="fld"><label class="lbl" for="restoreText">या बैकअप का टेक्स्ट यहाँ चिपकाएँ</label><textarea id="restoreText" placeholder="{ &quot;workers&quot;: [...] }"></textarea></div>
         <div class="err" id="restoreErr" hidden></div>
-        <button class="btn ghost wide" data-act="restore">बैकअप वापस लाएँ</button>
+        <div class="btns"><button class="btn wide" data-act="restore-merge">➕ फाइल को जोड़ें (कुछ नहीं मिटेगा)</button></div>
+        <button class="btn ghost wide" data-act="restore">बैकअप वापस लाएँ (जगह बदलकर)</button>
       </div>
+      <div class="card form"><h3>🛟 अपने-आप की कॉपी</h3>
+        <p class="hint" style="margin:0">ऐप खुद रोज़ एक कॉपी रखता है (पिछले 14 दिन)। डेटा गायब दिखे तो यहाँ से वापस लाएँ।</p>
+        <button class="btn wide" data-act="snap-open">पिछली कॉपी से वापस लाएँ</button>
+        <p class="hint" style="margin:6px 0 0" id="ver-note"></p></div>
       <div class="card form">
         <h3>सारा डेटा</h3>
         <button class="btn bad wide" data-act="clear-all">सारा डेटा मिटाएँ</button>
@@ -838,10 +843,146 @@ function showText(title,text){
   openSheet(title,`<div class="form"><textarea id="f-text" readonly rows="10"></textarea><div class="btns"><button class="btn" data-act="copy-text">कॉपी करें</button><button class="btn ghost" data-act="select-text">सब चुनें</button></div></div>`,()=>{$('f-text').value=text;$('f-text').select()});
 }
 async function copyText(t){try{await navigator.clipboard.writeText(t);return true}catch(e){return false}}
+
+/* ===== v38: सुरक्षा — रोज़ की कॉपी, जाँच, जोड़ना, Excel ===== */
+const APP_VER='v38';
+const SNAP_LISTS=['workers','osw','attendance','production','expenses','transactions','outside','deductions','personal','osatt','osexp','osleave','oscpay','lent','lentpay','advcut','bio','notes'];
+const snapCnt=x=>({w:(x.workers||[]).length,a:(x.attendance||[]).length,p:(x.production||[]).length,o:(x.outside||[]).length,t:SNAP_LISTS.reduce((n,k)=>n+((x[k]||[]).length),0)});
+function snapRange(x){const ds=[].concat(x.attendance||[],x.production||[]).map(r=>r.date).filter(Boolean).sort();return ds.length?[ds[0],ds[ds.length-1]]:null}
+function snapDB(){return new Promise((res,rej)=>{try{const q=indexedDB.open('maaGangaSnap',1);q.onupgradeneeded=()=>q.result.createObjectStore('s',{keyPath:'k'});q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)}catch(e){rej(e)}})}
+async function snapAll(){const d=await snapDB();return new Promise((res,rej)=>{const r=d.transaction('s').objectStore('s').getAll();r.onsuccess=()=>res((r.result||[]).sort((a,b)=>a.k<b.k?1:-1));r.onerror=()=>rej(r.error)})}
+async function snapPut(k,text){const x=JSON.parse(text),d=await snapDB();return new Promise((res,rej)=>{const t=d.transaction('s','readwrite');t.objectStore('s').put({k,at:new Date().toISOString(),c:snapCnt(x),text});t.oncomplete=()=>res(true);t.onerror=()=>rej(t.error)})}
+async function snapPrune(){const d=await snapDB(),all=await snapAll(),day=all.filter(r=>r.k[0]==='d'),pre=all.filter(r=>r.k[0]==='p');const del=day.slice(14).concat(pre.slice(6));if(!del.length)return;await new Promise(res=>{const t=d.transaction('s','readwrite');del.forEach(r=>t.objectStore('s').delete(r.k));t.oncomplete=res;t.onerror=res})}
+async function snapUse(k){
+  try{const r=(await snapAll()).find(q=>q.k===k);if(!r)return;const x=JSON.parse(r.text);closeSheet&&closeSheet();
+    confirmSheet({title:'यह कॉपी वापस लाएँ?',msg:snapLbl(r)+'\n'+cmpText(x)+'\n\nवापस लाने से पहले अभी के डेटा की कॉपी भी रख ली जाएगी।',ok:'वापस लाएँ',run:()=>doRestoreFull(x)})}catch(e){toast('कॉपी नहीं खुली')}
+}
+function dataEmpty(){return !db.workers.length&&!db.attendance.length&&!db.production.length}
+async function snapDaily(){
+  try{
+    if(dataEmpty()||ui.snapBusy)return;ui.snapBusy=true;
+    const k='d'+today(),all=await snapAll(),cur=snapCnt(db),old=all.find(r=>r.k===k);
+    if(!old||cur.t>=old.c.t*0.5){await snapPut(k,JSON.stringify(db));await snapPrune()}
+    ui.snapDay=today();
+  }catch(e){}finally{ui.snapBusy=false}
+}
+async function snapPre(){try{if(!dataEmpty())await snapPut('p'+Date.now(),JSON.stringify(db))}catch(e){}}
+async function lowCheck(){
+  try{
+    const all=await snapAll(),cur=snapCnt(db).t;
+    const best=all.filter(r=>r.k[0]==='d').sort((a,b)=>b.c.t-a.c.t)[0];
+    if(best&&best.c.t>=20&&cur<best.c.t*0.5){ui.low={k:best.k,n:best.c.t,now:cur,at:best.at};if(ui.view==='home')renderView()}
+  }catch(e){}
+}
+function lowBanner(){
+  if(!ui.low)return '';
+  return `<div class="banner" style="border-color:#dc2626;background:#fee2e2;color:#7f1d1d"><p><b>⚠ डेटा बहुत कम दिख रहा है!</b> पिछली कॉपी (${esc(dShort(ui.low.k.slice(1)))}) में ${ui.low.n} एंट्री थीं, अभी ${ui.low.now} हैं। अगर डेटा गायब हुआ है तो वापस ले आइए।</p><div class="quick"><button class="btn sm" data-act="snap-open">पिछली कॉपी देखें</button><button class="btn ghost sm" data-act="low-ok">ठीक है</button></div></div>`;
+}
+const snapLbl=r=>(r.k[0]==='d'?'रोज़ की कॉपी · '+dShort(r.k.slice(1)):'वापस लाने से पहले की कॉपी · '+dShort(r.at.slice(0,10))+' '+new Date(r.at).toTimeString().slice(0,5));
+async function snapSheet(){
+  let all=[];try{all=await snapAll()}catch(e){}
+  openSheet('पिछली कॉपी से वापस लाएँ',all.length?`<p class="hint">ऐप खुद रोज़ एक कॉपी रखता है (पिछले 14 दिन)। किसी को चुनने पर पहले जाँच दिखेगी, फिर आप तय करेंगे।</p>`+all.map(r=>`<div class="row"><div class="mid"><div class="nm">${esc(snapLbl(r))}</div><div class="sub">${r.c.w} मजदूर · ${r.c.a} हाजिरी · ${r.c.p} उत्पादन · कुल ${r.c.t} एंट्री</div></div><button class="btn sm" data-act="snap-use" data-k="${esc(r.k)}">देखें</button></div>`).join(''):'<p class="hint">अभी कोई कॉपी नहीं है। ऐप खुलने और हिसाब भरने पर अपने-आप बनेगी।</p>');
+}
+function cmpText(x){
+  const f=snapCnt(x),c=snapCnt(db),r=snapRange(x);
+  return `फाइल में: ${f.w} मजदूर · ${f.a} हाजिरी · ${f.p} उत्पादन · ${f.o} बाहरी · कुल ${f.t} एंट्री${r?'\nतारीख: '+dShort(r[0])+' से '+dShort(r[1]):''}\nअभी ऐप में: ${c.w} मजदूर · ${c.a} हाजिरी · ${c.p} उत्पादन · ${c.o} बाहरी · कुल ${c.t} एंट्री`+(f.t<c.t*0.8?'\n\n⚠ फाइल में अभी के डेटा से कम एंट्री हैं। वापस लाने पर कुछ नई एंट्री जा सकती हैं। "जोड़ें" वाला तरीका ज़्यादा सुरक्षित है।':'');
+}
+function doRestoreFull(x){
+  snapPre().then(()=>{db=norm(x);IMGNEED.clear();window._rtxt='';const t=$('restoreText');if(t)t.value='';toast('बैकअप वापस आ गया');save();snapDaily()});
+}
+/* पूरी फाइल को मौजूदा डेटा में जोड़ना — कुछ भी मिटता नहीं */
+function mergeFull(x,apply){
+  const same={osatt:(a,b)=>a.id===b.id||(a.date===b.date&&a.workerId===b.workerId),attendance:(a,b)=>a.id===b.id||(a.date===b.date&&a.workerId===b.workerId),production:(a,b)=>a.id===b.id||a.date===b.date};
+  const add={};(x.production||[]).forEach(migrateProd);
+  SNAP_LISTS.forEach(k=>{const eq=same[k]||((a,b)=>a.id===b.id);let n=0;(x[k]||[]).forEach(r=>{if(!db[k].some(q=>eq(q,r))){n++;if(apply)db[k].push(r)}});if(n)add[k]=n});
+  if(apply&&x.settings){Object.keys(x.settings).forEach(k=>{if(k==='pinHash')return;if(db.settings[k]===undefined||db.settings[k]===null||db.settings[k]==='')db.settings[k]=x.settings[k]});((x.settings.items)||[]).forEach(it=>{if(!db.settings.items.some(q=>q.key===it.key))db.settings.items.push(it)})}
+  return add;
+}
+const ADDNM={workers:'मजदूर',osw:'बाहरी मजदूर',attendance:'हाजिरी',production:'उत्पादन',expenses:'खर्च',transactions:'लेन-देन',outside:'बाहरी लेबर',deductions:'कटौती',personal:'कैश बुक',osatt:'बाहरी हाजिरी',osexp:'बाहरी खर्च',osleave:'छुट्टी',oscpay:'भुगतान',lent:'उधार',lentpay:'उधार वापसी',advcut:'एडवांस कटौती',bio:'बायो',notes:'नोट'};
+function readBackupInput(){
+  const txt=(window._rtxt||$('restoreText').value).trim(),err=$('restoreErr');err.hidden=true;
+  if(!txt){err.textContent='पहले बैकअप फाइल चुनें या टेक्स्ट चिपकाएँ।';err.hidden=false;return null}
+  try{const x=JSON.parse(txt);if(!['workers','attendance','production','expenses','transactions'].every(k=>Array.isArray(x[k])))throw Error('bad');return x}
+  catch(e){err.textContent='यह सही बैकअप नहीं है।';err.hidden=false;return null}
+}
+function mergeRun(){
+  const x=readBackupInput();if(!x)return;
+  if(x.month!==undefined){restoreRun();return}
+  const add=mergeFull(x,false),ks=Object.keys(add);
+  const msg=ks.length?'ये नई एंट्री जुड़ेंगी: '+ks.map(k=>ADDNM[k]+' '+add[k]).join(' · ')+'.\nआपका मौजूदा डेटा कुछ भी नहीं मिटेगा।':'इस फाइल में कुछ भी नया नहीं है। सब पहले से ऐप में है।';
+  if(!ks.length){confirmSheet({title:'कुछ नया नहीं',msg,ok:'ठीक है',run:()=>{}});return}
+  confirmSheet({title:'फाइल को जोड़ें?',msg:cmpText(x)+'\n\n'+msg,ok:'जोड़ दें',run:()=>{snapPre().then(()=>{mergeFull(x,true);window._rtxt='';$('restoreText').value='';toast('फाइल जुड़ गई');save();snapDaily()})}});
+}
+/* ===== Excel (.xlsx) — बिना इंटरनेट, ऐप के अंदर ही ===== */
+const CRCT=(()=>{const t=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
+const crc32=u=>{let c=0xFFFFFFFF;for(let i=0;i<u.length;i++)c=CRCT[(c^u[i])&255]^(c>>>8);return(c^0xFFFFFFFF)>>>0};
+function zipStore(files){
+  const enc=new TextEncoder(),parts=[],cen=[];let off=0;
+  const w16=(a,v)=>a.push(v&255,(v>>8)&255),w32=(a,v)=>a.push(v&255,(v>>8)&255,(v>>16)&255,(v>>>24)&255);
+  files.forEach(f=>{
+    const nm=enc.encode(f.name),d=typeof f.data==='string'?enc.encode(f.data):f.data,c=crc32(d),h=[];
+    w32(h,0x04034b50);w16(h,20);w16(h,0x0800);w16(h,0);w16(h,0);w16(h,0x21);w32(h,c);w32(h,d.length);w32(h,d.length);w16(h,nm.length);w16(h,0);
+    parts.push(new Uint8Array(h),nm,d);
+    const g=[];w32(g,0x02014b50);w16(g,20);w16(g,20);w16(g,0x0800);w16(g,0);w16(g,0);w16(g,0x21);w32(g,c);w32(g,d.length);w32(g,d.length);w16(g,nm.length);w16(g,0);w16(g,0);w16(g,0);w16(g,0);w32(g,0);w32(g,off);
+    cen.push(new Uint8Array(g),nm);off+=h.length+nm.length+d.length;
+  });
+  let cs=0;cen.forEach(a=>cs+=a.length);const e=[];w32(e,0x06054b50);w16(e,0);w16(e,0);w16(e,files.length);w16(e,files.length);w32(e,cs);w32(e,off);w16(e,0);
+  return new Blob(parts.concat(cen,[new Uint8Array(e)]),{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
+const xe=v=>String(v).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'');
+function xlCol(i){let s='';i++;while(i>0){const m=(i-1)%26;s=String.fromCharCode(65+m)+s;i=Math.floor((i-1)/26)}return s}
+/* sheets: [{name,widths,rows:[{v:[...],s:0|1|2}]}] ; s=1 हेडर, s=2 कुल */
+function xlsxBuild(sheets){
+  const sh=sheets.map(S=>{
+    const rows=S.rows.map((r,ri)=>`<row r="${ri+1}">`+r.v.map((v,ci)=>{
+      const ref=xlCol(ci)+(ri+1),st=r.s||0;
+      if(v===null||v===undefined||v==='')return st?`<c r="${ref}" s="${st}"/>`:'';
+      if(typeof v==='number'&&isFinite(v))return `<c r="${ref}" s="${st===0?3:st===2?4:st}"><v>${Math.round(v*100)/100}</v></c>`;
+      return `<c r="${ref}" s="${st}" t="inlineStr"><is><t xml:space="preserve">${xe(v)}</t></is></c>`}).join('')+'</row>').join('');
+    const cols=(S.widths||[]).map((w,i)=>`<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`).join('');
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols}</cols><sheetData>${rows}</sheetData></worksheet>`;
+  });
+  const H='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const files=[
+    {name:'[Content_Types].xml',data:H+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'+sheets.map((_,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')+'</Types>'},
+    {name:'_rels/.rels',data:H+'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'},
+    {name:'xl/workbook.xml',data:H+'<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'+sheets.map((S,i)=>`<sheet name="${xe(S.name.replace(/[:\\\/?*\[\]]/g,' ').slice(0,31))}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join('')+'</sheets></workbook>'},
+    {name:'xl/_rels/workbook.xml.rels',data:H+'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+sheets.map((_,i)=>`<Relationship Id="rId${i+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join('')+`<Relationship Id="rId${sheets.length+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`},
+    {name:'xl/styles.xml',data:H+'<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.##"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1D4ED8"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="0" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" fontId="2" fillId="3" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'}
+  ].concat(sh.map((x,i)=>({name:`xl/worksheets/sheet${i+1}.xml`,data:x})));
+  return zipStore(files);
+}
+function monthSheets(m){
+  const rg=monthRange(m),s0=rg.s,e0=rg.e,inR=r=>r.date>=s0&&r.date<=e0,H=v=>({v,s:1}),T=v=>({v,s:2}),R=v=>({v});
+  const att=db.attendance.filter(inR).sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0);
+  const pr=db.production.filter(inR),ow=db.outside.filter(r=>inR(r)&&r.kind==='work'),op=db.outside.filter(r=>inR(r)&&r.kind==='pay'),pm=db.personal.filter(inR);
+  const present=a=>!ABS.includes(a.status);
+  const dates=Array.from(new Set([].concat(att,pr,db.outside.filter(inR),pm).map(r=>r.date))).sort();
+  const lbl=sh=>sh==='night'?'रात':sh==='both'?'दिन+रात':'दिन';
+  const dRows=dates.map(d=>{
+    const aa=att.filter(a=>a.date===d&&present(a)),pp=pr.filter(p=>p.date===d),ww=ow.filter(r=>r.date===d),pay=op.filter(r=>r.date===d),cc=pm.filter(r=>r.date===d&&!TR.includes(r.kind));
+    return R([d,aa.length,sum(ww,r=>Number(r.count)||0),sum(pp,prodQty),sum(pp,prodTotal),sum(aa,a=>calcAttendance(a).wage),sum(ww,r=>(Number(r.count)||0)*(Number(r.rate)||0)),sum(pay,r=>r.amount),sum(cc.filter(kIn),r=>r.amount),sum(cc.filter(r=>!kIn(r)),r=>r.amount)]);
+  });
+  const col=i=>sum(dRows,r=>r.v[i]||0);
+  const S1={name:'रोज़ का हिसाब',widths:[14,14,14,12,16,16,16,16,14,14],rows:[H(['तारीख','अपने मजदूर आए','बाहरी मजदूर','उत्पादन (नग)','उत्पादन की राशि','अपनी मजदूरी','बाहरी मजदूरी','ठेकेदार को दिया','पैसा आया','पैसा गया']),...dRows,T(['महीने का कुल',col(1),col(2),col(3),col(4),col(5),col(6),col(7),col(8),col(9)])]};
+  const S2={name:'हाज़िरी',widths:[14,22,14,10,10,14],rows:[H(['तारीख','नाम','स्थिति','शिफ्ट','घंटे','मजदूरी']),...att.map(a=>{const w=worker(a.workerId),c=calcAttendance(a);return R([a.date,w?w.name:'',a.status,lbl(a.shift),Math.round(c.hours*100)/100,c.wage])}),T(['कुल','','','','',sum(att,a=>calcAttendance(a).wage)])]};
+  const S3={name:'उत्पादन',widths:[14,14,18],rows:[H(['तारीख','कुल नग','राशि']),...pr.sort((a,b)=>a.date<b.date?-1:1).map(p=>R([p.date,prodQty(p),prodTotal(p)])),T(['कुल',sum(pr,prodQty),sum(pr,prodTotal)])]};
+  const S4={name:'ठेकेदार',widths:[14,22,12,10,10,12,16],rows:[H(['तारीख','ठेकेदार','काम/भुगतान','शिफ्ट','गिनती','रेट','राशि']),...db.outside.filter(inR).sort((a,b)=>a.date<b.date?-1:1).map(r=>r.kind==='work'?R([r.date,r.contractor||'',r.gender||'','',Number(r.count)||0,Number(r.rate)||0,(Number(r.count)||0)*(Number(r.rate)||0)].map((v,i)=>i===2?'काम':i===3?lbl(r.shift):v)):R([r.date,r.contractor||'','भुगतान','','','',r.amount])),T(['काम की राशि','','','','','',sum(ow,r=>(Number(r.count)||0)*(Number(r.rate)||0))]),T(['दिया गया','','','','','',sum(op,r=>r.amount)])]};
+  const S5={name:'कैश बुक',widths:[14,14,22,26,14,12],rows:[H(['तारीख','आया/गया','किससे/किसे','किसलिए','राशि','तरीका']),...pm.filter(r=>!TR.includes(r.kind)).sort((a,b)=>a.date<b.date?-1:1).map(r=>R([r.date,kIn(r)?'आया':'गया',r.party||'',r.purpose||'',r.amount,r.method||''])),T(['आया','','','',sum(pm.filter(r=>!TR.includes(r.kind)&&kIn(r)),r=>r.amount),'']),T(['गया','','','',sum(pm.filter(r=>!TR.includes(r.kind)&&!kIn(r)),r=>r.amount),''])]};
+  const S6={name:'मजदूर',widths:[22,12,14,16],rows:[H(['नाम','दिन आए','घंटे','मजदूरी']),...db.workers.map(w=>{const aa=att.filter(a=>a.workerId===w.id&&present(a));return[w.name,aa.length,sum(aa,a=>calcAttendance(a).hours),sum(aa,a=>calcAttendance(a).wage)]}).filter(x=>x[1]>0).map(x=>R(x))]};
+  return[S1,S2,S3,S4,S5,S6];
+}
+async function excelMonth(m,share){
+  if(inFrame()){toast('यह पूर्वावलोकन है। Excel इंस्टॉल किए ऐप में बनेगी');return}
+  let blob;try{blob=xlsxBuild(monthSheets(m))}catch(e){toast('Excel नहीं बन पाई');return}
+  const name='Labour-Khata_'+m+'.xlsx';
+  if(share&&navigator.canShare){try{const f=new File([blob],name,{type:blob.type});if(navigator.canShare({files:[f]})){await navigator.share({files:[f],title:name});toast('Excel भेज दी');return}}catch(e){if(e&&e.name==='AbortError')return}}
+  download(blob,name);toast('Excel फोन में सेव हुई: '+name);
+}
 function download(blob,name){const a=document.createElement('a'),u=URL.createObjectURL(blob);a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1500)}
 
 let cbDirty=true;
-function save(){cbDirty=true;persist();renderView();renderHeader()}
+function save(){cbDirty=true;persist();renderView();renderHeader();if(ui.snapDay!==today())snapDaily()}
 
 /* navigation */
 const TITLES={gita:'भगवद्गीता',gitach:'भगवद्गीता',gitav:'गीता श्लोक',gitaans:'मेरे जवाब',pdfc:'PDF बनाएँ',calc:'कैलकुलेटर',hub:'',budget:'महीने का बजट',notes:'नोट बुक',bio:'बायोडाटा फोल्डर',biod:'बायोडाटा',home:null,attendance:'हाजिरी',workers:'मजदूर',ledger:'हिसाब',more:'और',production:'उत्पादन',expenses:'अन्य खर्च',reports:'रिपोर्ट',settings:'सेटिंग / बैकअप',outside:'बाहरी (नकद) लेबर',slip:'पर्ची / हिसाब',card:'रिपोर्ट कार्ड',khata:'कैश बुक',cbrep:'खर्च रिपोर्ट कार्ड',mrep:'महीने की रिपोर्ट',ostate:'बाहर की लेबर',osw:'वर्कर का हिसाब',lent:'दी हुई लेबर'};
@@ -2753,9 +2894,9 @@ function renderMrep(){
   <div class="card"><h3>📊 ${monthLabel(pv)} बनाम ${monthLabel(m)}</h3><div class="tw"><table class="compact"><thead><tr><th></th><th class="n">${monthLabel(pv)}</th><th class="n">${monthLabel(m)}</th><th class="n">फर्क</th></tr></thead><tbody>
   ${row('उत्पादन की राशि','prod')}${row('कुल नग','qty',0,qn)}${row('अपने लेबर की मजदूरी','own',1)}${row('बाहरी (ठेकेदार) लेबर','outA',1)}${row('अन्य खर्च','oexp',1)}${row('उत्पादन − लेबर − खर्च','left')}${row('ठेकेदारों को देना बाकी','conDue',1)}${row('कैश बुक: आए','inn')}${row('कैश बुक: गए','out',1)}</tbody></table></div></div>
   <div class="card"><h3>${lk?'🔒 यह महीना बंद है':'🔓 महीना बंद करें'}</h3><div class="muted">महीना पूरा होने पर बंद कर दीजिए। फिर उसकी हाजिरी, उत्पादन या पैसे की एंट्री गलती से नहीं बदलेगी। ज़रूरत हो तो फिर खोल सकते हैं।${lk?' (बंद किया: '+dShort(db.settings.locks[m])+')':''}</div>
-  <div class="btns" style="margin-top:8px">${lk?`<button class="btn ghost" data-act="mr-lock" data-m="${m}" data-v="0">🔓 फिर से खोलें</button>`:`<button class="btn" data-act="mr-lock" data-m="${m}" data-v="1">🔒 ${monthLabel(m)} बंद करें</button>`}<button class="btn ghost" data-act="month-save" data-m="${m}">💾 इस महीने का बैकअप</button></div></div>
-  <div class="card"><h3>🤝 ठेकेदारों के PDF — ${monthLabel(m)}</h3>${(()=>{const sv=ui.outMonth;ui.outMonth=m;const cr=contractorRows(monthRange(m).s,monthRange(m).e);ui.outMonth=sv;return cr.length?cr.map(x=>`<div class="row"><div class="mid"><div class="nm">${esc(x.name)}</div><div class="sub">देना है ${money(Math.max(0,x.tot))}${Math.abs(x.prev)>.005?' (पिछला बाकी '+money(x.prev)+')':''}</div></div><button class="btn sm" data-act="con-pdf-m" data-n="${esc(x.name)}" data-m="${m}">📄 PDF</button></div>`).join(''):'<div class="muted">इस महीने कोई ठेकेदार की एंट्री नहीं है।</div>'})()}</div>
-  <div class="card"><h3>🛠 पुरानी हाजिरी का रेट ठीक करना</h3><div class="muted">अगर किसी मजदूर की सैलरी बढ़ाने के बाद पुरानी हाजिरी में नया रेट चढ़ गया हो, तो इसे दबाइए। ${monthLabel(m)} की हाजिरी में रेट-इतिहास वाला सही पुराना रेट लग जाएगा।</div><div class="btns" style="margin-top:8px"><button class="btn ghost" data-act="mr-fixrate" data-m="${m}">रेट ठीक करें</button></div></div>`;
+  <div class="btns" style="margin-top:8px">${lk?`<button class="btn ghost" data-act="mr-lock" data-m="${m}" data-v="0">🔓 फिर से खोलें</button>`:`<button class="btn" data-act="mr-lock" data-m="${m}" data-v="1">🔒 ${monthLabel(m)} बंद करें</button>`}<button class="btn ghost" data-act="month-save" data-m="${m}">💾 इस महीने का बैकअप</button></div>
+  <div class="btns" style="margin-top:8px"><button class="btn" data-act="xl-month" data-m="${m}" data-share="1">📗 Excel बनाकर भेजें</button><button class="btn ghost" data-act="xl-month" data-m="${m}" data-share="0">📗 Excel फोन में सेव</button></div></div>
+  <div class="card"><h3>🤝 ठेकेदारों के PDF — ${monthLabel(m)}</h3>${(()=>{const sv=ui.outMonth;ui.outMonth=m;const cr=contractorRows(monthRange(m).s,monthRange(m).e);ui.outMonth=sv;return cr.length?cr.map(x=>`<div class="row"><div class="mid"><div class="nm">${esc(x.name)}</div><div class="sub">देना है ${money(Math.max(0,x.tot))}${Math.abs(x.prev)>.005?' (पिछला बाकी '+money(x.prev)+')':''}</div></div><button class="btn sm" data-act="con-pdf-m" data-n="${esc(x.name)}" data-m="${m}">📄 PDF</button></div>`).join(''):'<div class="muted">इस महीने कोई ठेकेदार की एंट्री नहीं है।</div>'})()}</div>`;
 }
 function fixRates(m){
   const rg=monthRange(m);let n=0;
@@ -2940,7 +3081,7 @@ function csvText(){
 }
 
 /* settings and backup */
-function fillSettings(){try{renderTts()}catch(e){}
+function fillSettings(){try{renderTts()}catch(e){}try{$('ver-note').textContent='ऐप वर्ज़न: '+APP_VER}catch(e){}
   const s=db.settings;
   $('s-title').value=s.title||'';$('s-brand').value=s.brand||'';$('s-owner').value=s.owner||'';$('s-phone').value=s.phone||'';$('s-nh').value=s.nightHours||'';$('s-nhf').value=s.nightHrF||'';$('s-nhm').value=s.nightHrM||'';$('s-notr').value=s.nightOtRate||'';
   $('restoreErr').hidden=true;
@@ -2964,10 +3105,10 @@ function restoreRun(){
   catch(e){err.textContent='यह सही बैकअप नहीं है।';err.hidden=false;return}
   if(x.month!==undefined){
     if(!/^\d{4}-\d{2}$/.test(String(x.month))){err.textContent='यह सही बैकअप नहीं है।';err.hidden=false;return}
-    confirmSheet({title:monthLabel(x.month)+' की फाइल जोड़ें?',msg:'इस फाइल के रिकॉर्ड मौजूदा डेटा में जुड़ जाएँगे। एक जैसे रिकॉर्ड फाइल वाले से बदल जाएँगे। बाकी डेटा नहीं हटेगा।',ok:'जोड़ें',run:()=>{mergeMonth(x);$('restoreText').value='';toast('महीने की फाइल जुड़ गई');save()}});
+    confirmSheet({title:monthLabel(x.month)+' की फाइल जोड़ें?',msg:'इस फाइल के रिकॉर्ड मौजूदा डेटा में जुड़ जाएँगे। एक जैसे रिकॉर्ड फाइल वाले से बदल जाएँगे। बाकी डेटा नहीं हटेगा।',ok:'जोड़ें',run:()=>{snapPre().then(()=>{mergeMonth(x);$('restoreText').value='';toast('महीने की फाइल जुड़ गई');save()})}});
     return;
   }
-  confirmSheet({title:'बैकअप वापस लाएँ?',msg:'मौजूदा डेटा की जगह बैकअप का डेटा आ जाएगा। पहले वर्तमान डेटा का बैकअप कॉपी कर लें।',ok:'वापस लाएँ',run:()=>{db=norm(x);IMGNEED.clear();window._rtxt='';$('restoreText').value='';toast('बैकअप वापस आ गया');save()}});
+  confirmSheet({title:'बैकअप वापस लाएँ?',msg:cmpText(x)+'\n\nमौजूदा डेटा की जगह फाइल का डेटा आएगा। वापस लाने से पहले ऐप अभी के डेटा की एक कॉपी खुद रख लेगा।',ok:'वापस लाएँ',run:()=>doRestoreFull(x)});
 }
 function clearSheet(){
   confirmSheet({title:'सारा डेटा मिटाएँ?',msg:'सभी मजदूर, हाजिरी, उत्पादन, खर्च और लेन-देन हमेशा के लिए मिट जाएँगे। क्या आपने बैकअप कॉपी कर लिया है?',ok:'सब मिटाएँ',danger:true,run:()=>{db=fresh();toast('सारा डेटा साफ हो गया');save()}});
@@ -3000,11 +3141,11 @@ function backupDue(){
   return null;
 }
 function dueBanner(){
-  if(ui.snooze)return '';
-  {const lf=db.settings.lastFull,has=db.workers.length||db.bio.length||db.personal.length;if(has&&(!lf||daysBetween(lf,today())>=7))return `<div class="banner"><p>${lf?'पूरा बैकअप '+daysBetween(lf,today())+' दिन से नहीं लिया।':'पूरा बैकअप अभी तक नहीं लिया।'} फोन खो जाए तो हिसाब बचाने के लिए अभी ले लें।</p><div class="quick"><button class="btn sm" data-act="full-bk" data-share="1">WhatsApp / Drive पर भेजें</button><button class="btn ghost sm" data-act="full-bk" data-share="0">फोन में सेव</button><button class="btn ghost sm" data-act="snooze">बाद में</button></div></div>`}
-  const d=backupDue();if(!d)return '';
+  const LB=lowBanner();if(ui.snooze)return LB;
+  {const lf=db.settings.lastFull,has=db.workers.length||db.bio.length||db.personal.length;if(has&&(!lf||daysBetween(lf,today())>=3))return LB+`<div class="banner"><p>${lf?'पूरा बैकअप '+daysBetween(lf,today())+' दिन से नहीं लिया।':'पूरा बैकअप अभी तक नहीं लिया।'} फोन खो जाए तो हिसाब बचाने के लिए अभी ले लें।</p><div class="quick"><button class="btn sm" data-act="full-bk" data-share="1">WhatsApp / Drive पर भेजें</button><button class="btn ghost sm" data-act="full-bk" data-share="0">फोन में सेव</button><button class="btn ghost sm" data-act="snooze">बाद में</button></div></div>`}
+  const d=backupDue();if(!d)return LB;
   const msg=d.why==='past'?monthLabel(d.m)+' पूरा हो गया। इसकी फाइल फोन में सेव कर लें।':monthLabel(d.m)+' की फाइल फोन में सेव कर लें।'+(d.last?' (पिछली बार '+dShort(d.last.slice(0,10))+')':'');
-  return `<div class="banner"><p>${esc(msg)}</p><div class="quick"><button class="btn sm" data-act="month-save" data-m="${d.m}">सेव करें</button><button class="btn ghost sm" data-act="snooze">बाद में</button></div></div>`;
+  return LB+`<div class="banner"><p>${esc(msg)}</p><div class="quick"><button class="btn sm" data-act="month-save" data-m="${d.m}">सेव करें</button><button class="btn ghost sm" data-act="snooze">बाद में</button></div></div>`;
 }
 function monthData(m){
   const inM=r=>r.date&&r.date.slice(0,7)===m;
@@ -3926,6 +4067,11 @@ function act(a,el){
     case 'out-next':ui.outMonth=addDays(ui.outMonth+'-01',32).slice(0,7);renderOutside();break;
     case 'install':if(installEv){installEv.prompt()}break;
     case 'restore':restoreRun();break;
+    case 'restore-merge':mergeRun();break;
+    case 'snap-open':snapSheet();break;
+    case 'low-ok':ui.low=null;renderView();break;
+    case 'xl-month':excelMonth(d.m,d.share==='1');break;
+    case 'snap-use':snapUse(d.k);break;
     case 'clear-all':clearSheet();break;
     case 'save-settings':saveSettings();break;
     case 'set-lang':try{localStorage.setItem('maaLang',d.l)}catch(e){}location.reload();break;
@@ -3981,6 +4127,7 @@ $('restoreFile').addEventListener('change',e=>{
 });
 
 imgBoot();
+lowCheck();setTimeout(snapDaily,1500);
 if(db.settings.pinHash)showLock();
 go('home');
 enStart();
