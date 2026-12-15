@@ -1,5 +1,5 @@
-const CACHE = 'maa-ganga-labour-v39';
-const FILES = ['./', './index.html', './manifest.json', './icon-v2-192.png', './icon-v2-512.png', './icon-v2-maskable-512.png'];
+const CACHE = 'maa-ganga-labour-v40';
+const FILES = ['./', './index.html', './manifest.json', './icon-v3-192.png', './icon-v3-512.png', './icon-v3-maskable-512.png'];
 
 self.addEventListener('install', event => {
   self.skipWaiting();
